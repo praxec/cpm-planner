@@ -959,6 +959,28 @@ pub(crate) fn all_complete(state: &PlanState) -> bool {
         .all(|d| matches!(state.statuses.get(&d.id), Some(DeliverableStatus::Complete)))
 }
 
+/// Plan-of-plans (#154): mark `Complete` every child node of the plan whose
+/// child line is complete (see `crate::child_plans`), promoting its
+/// dependents. Runs first in each execution transaction on the parent.
+fn reconcile_child_nodes(
+    tx: &rusqlite::Transaction<'_>,
+    plan_id: &PlanId,
+    state: &mut PlanState,
+    audit_buf: &mut Vec<AuditEvent>,
+    now: DateTime<Utc>,
+) -> Result<(), PlannerError> {
+    let ids = crate::child_plans::derived_completions(tx, plan_id, &state.graph, &state.statuses)?;
+    for id in ids {
+        if complete_deliverable(state, &id, audit_buf, "child_plan_complete", now) {
+            audit_buf.push(make_plan_completed_event(
+                plan_id,
+                state.graph.deliverables.len(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn make_plan_completed_event(plan_id: &PlanId, deliverable_count: usize) -> AuditEvent {
     AuditEvent::new("plan.completed").with_payload(json!({
         "plan_id": plan_id.as_str(),
@@ -1444,6 +1466,8 @@ impl Planner for BasicCpmPlanner {
             for lock in &reaped {
                 audit_buf.push(make_expired_event(lock, now));
             }
+            // 1b. Plan-of-plans (#154): complete child nodes whose line is.
+            reconcile_child_nodes(tx, &plan_id, state, &mut audit_buf, now)?;
 
             // 2a. Targeting: validate requested ids, then work out which
             //     deliverables this acquire considers. Manual deliverables
@@ -1464,6 +1488,7 @@ impl Planner for BasicCpmPlanner {
             let is_manual = |d: &Deliverable| {
                 d.metadata.get("kind").and_then(|k| k.as_str()) == Some("manual")
                     || crate::waves::is_gate(d)
+                    || crate::child_plans::is_child_node(d)
             };
             let matches_filter = |d: &Deliverable| {
                 metadata_filter
@@ -1584,6 +1609,8 @@ impl Planner for BasicCpmPlanner {
                             "MANUAL",
                             if crate::waves::is_gate(d) {
                                 "gate deliverable; never leased, close it with plan.accept"
+                            } else if crate::child_plans::is_child_node(d) {
+                                "child plan node; never leased, complete when its line is"
                             } else {
                                 "manual deliverable; never leased"
                             }
@@ -1834,6 +1861,8 @@ impl Planner for BasicCpmPlanner {
                     deliverable_id: deliverable_id.to_string(),
                 });
             }
+            crate::child_plans::refuse_child_node(&plan_id, &state.graph, deliverable_id)?;
+            reconcile_child_nodes(tx, &plan_id, state, &mut audit_buf, now)?;
 
             // If a lock exists it must belong to caller_id.
             if let Some(lock) = state.locks.get(deliverable_id)
@@ -2184,6 +2213,23 @@ impl Planner for BasicCpmPlanner {
                 (status, hash_graph(&state.graph))
             })?;
         status.baseline = baseline;
+        // Plan-of-plans (#154): a child node reports its derived status.
+        let derived = self.derived_child_completions(plan_id)?;
+        if !derived.is_empty() {
+            for row in &mut status.deliverables {
+                if derived.contains(&row.0) {
+                    row.1 = DeliverableStatus::Complete;
+                }
+            }
+            for m in &mut status.milestones {
+                m.complete |= derived.contains(&m.id);
+            }
+            status.ready.retain(|id| !derived.contains(id));
+            status.plan_complete = status
+                .deliverables
+                .iter()
+                .all(|row| matches!(row.1, DeliverableStatus::Complete));
+        }
         // Threads come from one snapshot of their own, holding the handoffs
         // too; an unthreaded plan pays nothing.
         status.threads = self.store.read_tx(|tx| {
@@ -2239,6 +2285,8 @@ impl Planner for BasicCpmPlanner {
                     deliverable_id: deliverable_id.to_string(),
                 });
             }
+            crate::child_plans::refuse_child_node(&plan_id, &state.graph, deliverable_id)?;
+            reconcile_child_nodes(tx, &plan_id, state, &mut audit_buf, now)?;
 
             // Only LIVE leases block acceptance: reap expired ones first.
             for lock in &state.reap_expired(now) {

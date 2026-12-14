@@ -1267,14 +1267,37 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                  not targeting a contract, deliverables feeding no milestone, and \
                  unordered file overlaps. Linting by plan_id also adds NO_BASELINE \
                  (warning) when the plan is executable and has recorded progress but no \
-                 earned-value baseline. Provide exactly one of graph, plan_id, or path.",
+                 earned-value baseline. Provide exactly one of graph, plan_id, or path. \
+                 Child plan nodes (metadata.child_plan: \"<line>\") are read through: their \
+                 owned_files include the child line's, PARENT_EDGE_NOT_CONTRACT flags edges \
+                 across the boundary that are not interface edges to a contract or fan-ins \
+                 into a gate/integration, and child links that loop across lines are CYCLE. \
+                 Project mode (project: true, or lines: [...] to name lines; project_key \
+                 defaults to the discovered root) lints every line's selected variant \
+                 together instead: per-line reports plus CROSS_LINE_FILE_OVERLAP (error when \
+                 a claim is exclusive), CROSS_LINE_DUPLICATE, CROSS_LINE_PLACEHOLDER, \
+                 CROSS_LINE_STATUS_CONTRADICTION and cross-line CYCLE.",
             ),
             schema_object(json!({
                 "type": "object",
                 "properties": {
                     "graph": graph_selector_schema(),
                     "plan_id": plan_id_schema(),
-                    "path": path_schema()
+                    "path": path_schema(),
+                    "project": {
+                        "type": "boolean",
+                        "description": "Project mode: lint the selected variant of every plan line of the project together (not with graph, plan_id or path)."
+                    },
+                    "lines": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "minItems": 1,
+                        "description": "Project mode over these plan lines only (child lines still resolve)."
+                    },
+                    "project_key": {
+                        "type": "string",
+                        "description": "Project of project mode (default: the discovered project root)."
+                    }
                 },
                 "additionalProperties": false
             })),
@@ -2397,12 +2420,19 @@ impl PlanServer {
     }
 
     async fn handle_lint(&self, args: Value) -> Result<Value, McpError> {
+        if is_project_lint(&args) {
+            return self.handle_project_lint(parse_args(args)?).await;
+        }
         let parsed: GraphOrPlanIdArgs = parse_args(args)?;
         let stored_plan = parsed.plan_id.clone();
         let graph = self
             .resolve_graph(parsed.graph, parsed.plan_id, parsed.path)
             .await?;
+        let (graph, child_findings) = self.expand_for_lint(graph, stored_plan.as_deref())?;
         let mut report = run_blocking(move || Ok(crate::lint::lint(&graph))).await?;
+        for finding in child_findings {
+            crate::lint::push_finding(&mut report, finding);
+        }
         if let Some(plan_id) = stored_plan {
             let plan_id = PlanId(plan_id);
             let status = self
@@ -2447,9 +2477,11 @@ impl PlanServer {
         };
         check_schedule_params(&request)?;
         let calendar = self.schedule_calendar(parsed.calendar, parsed.start)?;
+        let stored_plan = parsed.plan_id.clone();
         let graph = self
             .resolve_graph(parsed.graph, parsed.plan_id, None)
             .await?;
+        let graph = self.expand_for_analysis(graph, stored_plan.as_deref(), Some(&request))?;
         let schedule = run_blocking(move || {
             resource_schedule_on_calendar(&graph, &request, calendar.as_ref())
         })
@@ -2471,9 +2503,12 @@ impl PlanServer {
                 .map_err(|reason| McpError::invalid_params(reason, None))?;
         }
         let calendar = self.schedule_calendar(parsed.calendar, parsed.start)?;
+        let stored_plan = parsed.plan_id.clone();
         let graph = self
             .resolve_graph(parsed.graph, parsed.plan_id, parsed.path)
             .await?;
+        let graph =
+            self.expand_for_analysis(graph, stored_plan.as_deref(), request.schedule.as_ref())?;
         let result = run_blocking(move || {
             crate::simulate::simulate_on_calendar(&graph, &request, calendar.as_ref())
         })
@@ -3349,4 +3384,234 @@ metadata.kind = "manual" or "gate" are never leased. With `ids`, each requested 
 that is not leased appears in `blocked` with code MANUAL, NOT_READY,
 LOCKED, LAPSE_LIMIT, FILE_CONFLICT, AFFINITY_HOLD or MAX_COUNT.
 "#
+}
+
+// ── Plan-of-plans (#154): child plan nodes and project-mode lint ─────────────
+
+/// `plan.lint` in project mode: `project: true` and/or `lines`, with an
+/// optional `project_key`; never with a graph selector.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectLintArgs {
+    #[serde(default)]
+    project: bool,
+    #[serde(default)]
+    lines: Option<Vec<String>>,
+    #[serde(default)]
+    project_key: Option<String>,
+}
+
+/// Whether `plan.lint` arguments ask for project mode.
+fn is_project_lint(args: &Value) -> bool {
+    ["project", "lines", "project_key"]
+        .iter()
+        .any(|k| args.get(k).is_some())
+}
+
+impl PlanServer {
+    /// The project child lines resolve in: the stored plan's own project,
+    /// else the discovered root's.
+    fn child_project(
+        &self,
+        plan_id: Option<&str>,
+    ) -> Result<(Option<String>, Option<String>), McpError> {
+        if let Some(plan_id) = plan_id
+            && let Some((project, line)) = self
+                .planner
+                .plan_line(&PlanId(plan_id.to_string()))
+                .map_err(planner_error_to_mcp)?
+        {
+            return Ok((Some(project), Some(line)));
+        }
+        Ok((
+            self.planner.project_root().map(ProjectRoot::project_key),
+            None,
+        ))
+    }
+
+    /// One child line: the selected variant in the store, else the plan
+    /// file `.cpm-planner/plans/<line>/main.json` (progress unknown).
+    fn load_child_line(
+        &self,
+        project: Option<&str>,
+        line: &str,
+    ) -> Result<Option<crate::child_plans::ChildPlan>, PlannerError> {
+        if let Some(project) = project
+            && let Some((_, child)) = self.planner.child_plan(project, line)?
+        {
+            return Ok(Some(child));
+        }
+        let Some(root) = self.planner.project_root() else {
+            return Ok(None);
+        };
+        let Ok(file) = root.plan_file(line, "main") else {
+            return Ok(None);
+        };
+        if !root.root().join(&file.rel_path).is_file() {
+            return Ok(None);
+        }
+        let (graph, _) = root.read_graph(&file)?;
+        Ok(Some(crate::child_plans::ChildPlan {
+            graph,
+            complete: std::collections::HashSet::new(),
+        }))
+    }
+
+    /// Expand `graph`'s child nodes (a no-op without any).
+    fn expand_children(
+        &self,
+        graph: PlanGraph,
+        plan_id: Option<&str>,
+        schedule: Option<&ScheduleRequest>,
+    ) -> Result<crate::child_plans::Expansion, McpError> {
+        if !graph
+            .deliverables
+            .iter()
+            .any(crate::child_plans::is_child_node)
+        {
+            return Ok(crate::child_plans::Expansion {
+                graph,
+                children: Vec::new(),
+                issues: Vec::new(),
+            });
+        }
+        let (project, root_line) = self.child_project(plan_id)?;
+        let mut loaded: std::collections::HashMap<String, crate::child_plans::ChildPlan> =
+            std::collections::HashMap::new();
+        let mut missing: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut queue = crate::child_plans::child_lines(&graph);
+        while let Some(line) = queue.pop() {
+            if loaded.contains_key(&line) || missing.contains(&line) {
+                continue;
+            }
+            match self
+                .load_child_line(project.as_deref(), &line)
+                .map_err(planner_error_to_mcp)?
+            {
+                Some(child) => {
+                    queue.extend(crate::child_plans::child_lines(&child.graph));
+                    loaded.insert(line, child);
+                }
+                None => {
+                    missing.insert(line);
+                }
+            }
+        }
+        Ok(crate::child_plans::expand(
+            &graph,
+            root_line.as_deref(),
+            schedule,
+            |line| loaded.get(line).cloned(),
+        ))
+    }
+
+    /// `plan.lint`: the expanded graph plus the child-plan findings.
+    fn expand_for_lint(
+        &self,
+        graph: PlanGraph,
+        plan_id: Option<&str>,
+    ) -> Result<(PlanGraph, Vec<LintFinding>), McpError> {
+        let mut findings = crate::child_plans::parent_edge_findings(&graph);
+        let expansion = self.expand_children(graph, plan_id, None)?;
+        findings.extend(expansion.issues.iter().map(|i| i.finding()));
+        Ok((expansion.graph, findings))
+    }
+
+    /// `plan.schedule` / `plan.simulate`: the expanded graph; a child that
+    /// cannot be expanded is `INVALID_GRAPH`.
+    fn expand_for_analysis(
+        &self,
+        graph: PlanGraph,
+        plan_id: Option<&str>,
+        schedule: Option<&ScheduleRequest>,
+    ) -> Result<PlanGraph, McpError> {
+        let expansion = self.expand_children(graph, plan_id, schedule)?;
+        match expansion.issues.first() {
+            Some(issue) => Err(planner_error_to_mcp(issue.error())),
+            None => Ok(expansion.graph),
+        }
+    }
+
+    /// `plan.lint` in project mode.
+    async fn handle_project_lint(&self, args: ProjectLintArgs) -> Result<Value, McpError> {
+        if !args.project && args.lines.is_none() {
+            return Err(McpError::invalid_params(
+                "project mode needs project: true or lines",
+                None,
+            ));
+        }
+        let project = self.selector_project(args.project_key)?;
+        let mut all: Vec<crate::project_lint::ProjectLine> = Vec::new();
+        let summaries = self
+            .planner
+            .list_plans(&project, false)
+            .await
+            .map_err(planner_error_to_mcp)?;
+        for summary in summaries {
+            let Some(selected) = summary.variants.iter().find(|v| v.selected) else {
+                continue;
+            };
+            let plan_id = selected.plan_id.clone();
+            let graph = self
+                .planner
+                .get_plan(&plan_id)
+                .await
+                .map_err(planner_error_to_mcp)?
+                .graph;
+            let statuses = self
+                .planner
+                .status(&plan_id)
+                .await
+                .map_err(planner_error_to_mcp)?
+                .deliverables
+                .into_iter()
+                .map(|(id, status, ..)| (id, status))
+                .collect();
+            all.push(crate::project_lint::ProjectLine {
+                line: summary.name,
+                variant: selected.variant.clone(),
+                plan_id: Some(plan_id.0),
+                graph,
+                statuses: Some(statuses),
+            });
+        }
+        if let Some(root) = self.planner.project_root()
+            && root.project_key() == project
+        {
+            for file in root.list_plan_files().map_err(planner_error_to_mcp)? {
+                if file.variant != "main" || all.iter().any(|l| l.line == file.name) {
+                    continue;
+                }
+                let (graph, _) = root.read_graph(&file).map_err(planner_error_to_mcp)?;
+                all.push(crate::project_lint::ProjectLine {
+                    line: file.name,
+                    variant: file.variant,
+                    plan_id: None,
+                    graph,
+                    statuses: None,
+                });
+            }
+        }
+        if let Some(lines) = &args.lines {
+            let unknown: Vec<&str> = lines
+                .iter()
+                .filter(|l| !all.iter().any(|p| &p.line == *l))
+                .map(String::as_str)
+                .collect();
+            if !unknown.is_empty() {
+                return Err(McpError::invalid_params(
+                    format!(
+                        "unknown plan line(s) in project '{project}': {}",
+                        unknown.join(", ")
+                    ),
+                    None,
+                ));
+            }
+        }
+        let focus = args.lines;
+        let report =
+            run_blocking(move || Ok(crate::project_lint::lint_project(&all, focus.as_deref())))
+                .await?;
+        to_value(&report)
+    }
 }
