@@ -20,6 +20,44 @@ cpm-planner review doctor
 {"provider":"command","ready":true,"reason":null,"checks":[{"name":"CPM_REVIEW_COMMAND","present":true}]}
 ```
 
+## Calling TypeSafe's own API (`typesafe`)
+
+`CPM_REVIEW_PROVIDER=typesafe` has the server call Jev on TypeSafe's API directly, with a TypeSafe
+key, instead of through OpenRouter.
+
+| Setting | Meaning |
+|---|---|
+| `TYPESAFE_JEV_API_KEY` | The key, read first |
+| `TYPESAFE_API_KEY` | The key, read when `TYPESAFE_JEV_API_KEY` is unset |
+| `CPM_TYPESAFE_KEY_FILE` | A file holding the key, read last; same rules as `CPM_OPENROUTER_KEY_FILE` (regular file, at most 4096 bytes, not world-readable) |
+| `CPM_TYPESAFE_ENDPOINT` | Base URL, default `https://api.typesafe.ai/`; `v1/systemone` is appended unless the path already ends with it. https only (http for a loopback host), no credentials |
+| `CPM_JEV_MODEL` | Model id, default `jev-latest` |
+| `CPM_LLM_TIMEOUT_SECS` | Per-call timeout, as for the other providers |
+
+With no TypeSafe key, `plan.review` is `review_unavailable` with a reason naming the three key
+settings. The provider never reads `OPENROUTER_API_KEY` or `CPM_OPENROUTER_KEY_FILE` and never falls
+back to OpenRouter; `CPM_JEV_ENDPOINT` does not apply to it. Reviews report `provider: "typesafe"`.
+
+The OpenRouter key goes only to OpenRouter. With the default `direct` provider, a
+`CPM_JEV_ENDPOINT` whose host is not `openrouter.ai` or one of its subdomains (a loopback host
+included) is refused at startup, and `plan.review` reports `review_unavailable` naming
+`CPM_REVIEW_PROVIDER=typesafe` as the route to TypeSafe's API.
+
+What has been verified and what has not:
+
+- The wire is `rig-typesafeai` 0.47's `JevConfig`, the same client the `direct` provider uses:
+  `POST <endpoint>` with `Authorization: Bearer <key>` and a JSON body of `model`, `state` and
+  `questions`. The crate's own default endpoint is `https://api.typesafe.ai/v1/systemone` with model
+  `jev-latest`, which is where this provider points by default. That was read from the crate
+  source.
+- cpm-planner's tests check, against a local wiremock fake, that the request goes to
+  `/v1/systemone` under the configured base URL with the TypeSafe key as the bearer token and no
+  OpenRouter `provider` preferences, and that the key never reaches an error, a reported model or a
+  review.
+- A live call to `api.typesafe.ai` has not been made. The default model id `jev-latest`, the
+  route and the reply shape on TypeSafe's production API are taken from the crate and not confirmed
+  against the service.
+
 ## Adapter protocol, version 1
 
 The adapter is started without a shell or arguments, once per review. It gets one JSON object on
@@ -77,7 +115,7 @@ Every review a configured judge handles records where its answer came from, with
 
 | Field | Meaning |
 |---|---|
-| `provider` | `direct` or `command`, set even when the adapter failed |
+| `provider` | `direct`, `typesafe` or `command`, set even when the call failed |
 | `endpoint` | the direct endpoint's host, or `command-adapter` |
 | `prompt_hash` | sha256 of the canonical `{questions, state}`: the request digest |
 | `question_count` | the questions sent |

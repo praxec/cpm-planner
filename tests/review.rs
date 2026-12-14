@@ -1246,3 +1246,107 @@ async fn a_review_reports_the_critical_path_it_saw() {
     let report = run_with(&two_chains(), &critical_path_request(), &judge).await;
     assert_eq!(report.critical_path, ["a", "c"]);
 }
+
+// ------------------------------------------------ typesafe provider through the tool (#149)
+
+mod typesafe_provider {
+    use std::sync::Arc;
+
+    use cpm_planner::llm::{ConfigError, LlmConfig, TYPESAFE_NO_KEY_REASON};
+    use cpm_planner::{BasicCpmPlanner, PlanServer};
+    use rmcp::model::{CallToolRequestParams, JsonObject};
+    use serde_json::{Value, json};
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const TS_SENTINEL: &str = "ts-SENTINEL-9a1f5e3c-do-not-leak";
+
+    fn graph() -> Value {
+        json!({ "deliverables": [
+            { "id": "d1", "owned_files": ["src/a.rs"], "prerequisites": [],
+              "estimated_effort_hours": 4.0 },
+            { "id": "d2", "owned_files": ["src/b.rs"], "prerequisites": ["d1"],
+              "estimated_effort_hours": 2.0 }
+        ]})
+    }
+
+    async fn review(server: &PlanServer) -> Value {
+        let Value::Object(map) = json!({ "graph": graph() }) else {
+            unreachable!()
+        };
+        let map: JsonObject = map;
+        server
+            .dispatch_call(
+                CallToolRequestParams::new("plan.review".to_string()).with_arguments(map),
+            )
+            .await
+            .expect("plan.review returns Ok")
+    }
+
+    fn server(config: Result<Option<LlmConfig>, ConfigError>) -> PlanServer {
+        PlanServer::new(Arc::new(BasicCpmPlanner::new())).with_typesafe_config(config)
+    }
+
+    #[tokio::test]
+    async fn typesafe_review_without_a_key_is_unavailable_naming_the_key_variables() {
+        let resp = review(&server(Ok(None))).await;
+        assert_eq!(
+            (resp["status"].clone(), resp["reason"].clone()),
+            (json!("review_unavailable"), json!(TYPESAFE_NO_KEY_REASON))
+        );
+    }
+
+    #[tokio::test]
+    async fn typesafe_review_without_a_key_reports_the_typesafe_provider() {
+        let resp = review(&server(Ok(None))).await;
+        assert_eq!(resp["provider"], json!("typesafe"));
+    }
+
+    #[tokio::test]
+    async fn typesafe_review_with_a_config_error_reports_the_typesafe_provider() {
+        let resp = review(&server(Err(ConfigError::InvalidTimeout))).await;
+        assert_eq!(resp["provider"], json!("typesafe"));
+    }
+
+    #[tokio::test]
+    async fn typesafe_review_calls_the_typesafe_endpoint_with_the_typesafe_key() {
+        let mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/systemone"))
+            .and(header(
+                "authorization",
+                format!("Bearer {TS_SENTINEL}").as_str(),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "jev-1.13.0", "answers": {}
+            })))
+            .expect(1)
+            .mount(&mock)
+            .await;
+        let uri = mock.uri();
+        let config = LlmConfig::typesafe_from_lookup(|name| match name {
+            "TYPESAFE_API_KEY" => Some(TS_SENTINEL.to_string()),
+            "CPM_TYPESAFE_ENDPOINT" => Some(uri.clone()),
+            _ => None,
+        });
+        let resp = review(&server(config)).await;
+        assert_eq!(resp["provider"], json!("typesafe"));
+    }
+
+    #[tokio::test]
+    async fn typesafe_review_failure_never_echoes_the_typesafe_key() {
+        let mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(401).set_body_string(format!("bad {TS_SENTINEL}")))
+            .mount(&mock)
+            .await;
+        let uri = mock.uri();
+        let config = LlmConfig::typesafe_from_lookup(|name| match name {
+            "TYPESAFE_API_KEY" => Some(TS_SENTINEL.to_string()),
+            "CPM_TYPESAFE_ENDPOINT" => Some(uri.clone()),
+            _ => None,
+        });
+        let resp = review(&server(config)).await;
+        assert!(!resp.to_string().contains(TS_SENTINEL));
+    }
+}
