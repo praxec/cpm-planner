@@ -1077,3 +1077,80 @@ async fn snapshot_carries_the_stored_evidence() {
     let snap = read_snapshot(&planner, &plan_id, as_of()).await.unwrap();
     assert_eq!(snap.evidence, planner.evidence(&plan_id).await.unwrap());
 }
+
+// ---------------------------------------------------------------------------
+// Precedence relationships (#160)
+// ---------------------------------------------------------------------------
+
+/// `draft` → `review` (ss) and `draft` → `polish` (ff): `review` may start
+/// once `draft` starts, and `polish` may start at any time.
+fn relation_graph() -> PlanGraph {
+    serde_json::from_value(json!({
+        "deliverables": [
+            {"id": "draft", "owned_files": ["docs/draft.md"], "prerequisites": [], "duration_hours": 4.0,
+             "metadata": {"artifact": "docs/draft.md"}},
+            {"id": "review", "owned_files": ["docs/review.md"], "duration_hours": 2.0,
+             "prerequisites": [{"id": "draft", "consumes": "docs/draft.md", "type": "ss", "lag_hours": 1.0}],
+             "metadata": {"artifact": "docs/review.md"}},
+            {"id": "polish", "owned_files": ["docs/polish.md"], "duration_hours": 1.0,
+             "prerequisites": [{"id": "draft", "consumes": "docs/draft.md", "type": "ff"}],
+             "metadata": {"artifact": "docs/polish.md"}}
+        ]
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn ss_dependent_waits_on_nothing_once_its_prerequisite_starts() {
+    let planner = planner();
+    let plan_id = planner
+        .sync_plan(SyncRequest::new(
+            PROJECT,
+            "relations",
+            "main",
+            relation_graph(),
+        ))
+        .await
+        .unwrap()
+        .plan_id;
+    lease(&planner, &plan_id, "draft").await;
+    let snap = snapshot(&planner, &plan_id).await;
+    let index = PlanIndex::new(&snap.graph, &snap.status);
+    assert!(index.incomplete_prerequisites("review").is_empty());
+}
+
+#[tokio::test]
+async fn ss_dependent_waits_on_its_unstarted_prerequisite() {
+    let planner = planner();
+    let plan_id = planner
+        .sync_plan(SyncRequest::new(
+            PROJECT,
+            "relations",
+            "main",
+            relation_graph(),
+        ))
+        .await
+        .unwrap()
+        .plan_id;
+    let snap = snapshot(&planner, &plan_id).await;
+    let index = PlanIndex::new(&snap.graph, &snap.status);
+    assert_eq!(index.incomplete_prerequisites("review"), ["draft"]);
+}
+
+#[tokio::test]
+async fn ff_prerequisite_never_holds_back_a_start() {
+    let planner = planner();
+    let plan_id = planner
+        .sync_plan(SyncRequest::new(
+            PROJECT,
+            "relations",
+            "main",
+            relation_graph(),
+        ))
+        .await
+        .unwrap()
+        .plan_id;
+    let snap = snapshot(&planner, &plan_id).await;
+    let index = PlanIndex::new(&snap.graph, &snap.status);
+    assert!(index.incomplete_prerequisites("polish").is_empty());
+}

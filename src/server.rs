@@ -3499,8 +3499,7 @@ impl ServerHandler for PlanServer {
             Implementation::new(self.server_name.clone(), self.server_version.clone());
         server_info.title = Some("cpm-planner".to_string());
         server_info.description = Some(
-            "MCP server exposing the open-source Praxec CPM planner via thirty tools."
-                .to_string(),
+            "MCP server exposing the open-source Praxec CPM planner via thirty tools.".to_string(),
         );
 
         let mut info = InitializeResult::default();
