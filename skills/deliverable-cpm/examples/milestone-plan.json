@@ -13,6 +13,9 @@
         "contract": true,
         "verify": [
           "markdown link check on docs/export-api.md"
+        ],
+        "acceptance": [
+          "contract reviewed against the change scenarios: each likely change lands in one module"
         ]
       }
     },
