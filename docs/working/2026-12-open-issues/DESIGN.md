@@ -23,8 +23,9 @@ Global rules for every lane:
 - Lanes do **not** edit `CHANGELOG.md`, `README.md`, `llms.txt` or
   `skills/**`. Report the changelog line and any skill wording in the hand-off;
   the integrator writes them once.
-- Heavy commands run through `heavy dotnet <cmd>` (at most two machine-wide)
-  with the lane's own `CARGO_TARGET_DIR`. Run only focused tests
+- Heavy commands share one `CARGO_TARGET_DIR` and run one lane at a time
+  (`flock` on a shared lock, then `heavy dotnet <cmd>`, at most two heavy
+  processes machine-wide). Run only focused tests
   (`cargo nextest run --test <file>` or `-E 'test(name)'`) plus
   `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt`.
   The full suite runs once, at fan-in.
