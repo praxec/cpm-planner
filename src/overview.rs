@@ -613,16 +613,32 @@ impl<'a> PlanIndex<'a> {
         }
     }
 
-    /// Direct prerequisites of `id` that are not `Complete`, in declaration
-    /// order.
+    /// Direct prerequisites of `id` that still keep it from starting, in
+    /// declaration order: a finish-to-start prerequisite that is not
+    /// `Complete`, or a start-to-start one that has not started. Finish-bound
+    /// (`ff`, `sf`) prerequisites never hold back a start.
     pub fn incomplete_prerequisites(&self, id: &str) -> Vec<&'a str> {
         self.deliverable(id)
             .map(|d| {
-                d.prerequisites
-                    .iter()
-                    .map(|p| p.id())
-                    .filter(|p| !self.is_complete(p))
-                    .collect()
+                let mut out: Vec<&'a str> = Vec::new();
+                for p in &d.prerequisites {
+                    let relation = p.relation();
+                    if relation.to_finish() {
+                        continue;
+                    }
+                    let met = if relation.from_start() {
+                        matches!(
+                            self.status(p.id()),
+                            DeliverableStatus::InProgress | DeliverableStatus::Complete
+                        )
+                    } else {
+                        self.is_complete(p.id())
+                    };
+                    if !met && !out.contains(&p.id()) {
+                        out.push(p.id());
+                    }
+                }
+                out
             })
             .unwrap_or_default()
     }
