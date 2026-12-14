@@ -1738,6 +1738,29 @@ impl BasicCpmPlanner {
                 RefreshAction::Invalidate => is_invalidated(&own),
             };
 
+            // A refreshed record must be able to close the deliverable now
+            // (scope, declared scope and, for a gate, its candidate's newest
+            // identity), also on a retry: a no-op never hides stale evidence.
+            if let Some(record) = &record {
+                let candidate = candidate_of(&d)
+                    .map(|c| {
+                        crate::ev_store::load_deliverable_evidence(tx, &plan_id, c).map(|e| (c, e))
+                    })
+                    .transpose()?;
+                let incoming = Evidence::Record(record.clone());
+                check_call(
+                    &CallCheck {
+                        deliverable: &d,
+                        incoming: Some(&incoming),
+                        closing: true,
+                    },
+                    Some(&StoredContext {
+                        own: &own,
+                        candidate: candidate.as_ref().map(|(c, e)| (*c, e.as_slice())),
+                    }),
+                )?;
+            }
+
             if !noop {
                 // Compare-and-set against the newest identity the caller saw.
                 if let Some(expected) = &expected_latest {
@@ -1762,27 +1785,6 @@ impl BasicCpmPlanner {
             if !noop {
                 let mut stored = match &record {
                     Some(record) => {
-                        // The refreshed record must be able to close the
-                        // deliverable now: scope, declared scope, and (for a
-                        // gate) its candidate's newest identity.
-                        let candidate = candidate_of(&d)
-                            .map(|c| {
-                                crate::ev_store::load_deliverable_evidence(tx, &plan_id, c)
-                                    .map(|e| (c, e))
-                            })
-                            .transpose()?;
-                        let incoming = Evidence::Record(record.clone());
-                        check_call(
-                            &CallCheck {
-                                deliverable: &d,
-                                incoming: Some(&incoming),
-                                closing: true,
-                            },
-                            Some(&StoredContext {
-                                own: &own,
-                                candidate: candidate.as_ref().map(|(c, e)| (*c, e.as_slice())),
-                            }),
-                        )?;
                         StoredRecord::new(
                             record.clone(),
                             now,

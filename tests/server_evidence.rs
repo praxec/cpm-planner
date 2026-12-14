@@ -399,3 +399,165 @@ fn accept_evidence_schema_is_a_string_or_a_record() {
         vec![json!("string"), json!("object")]
     );
 }
+
+// ── #144: the record shape in schemas and plan.explain ──────────────────────
+
+#[test]
+fn the_record_schema_lists_the_required_identity_fields_per_scope() {
+    let description = evidence_schema("plan.mark_status")["oneOf"][1]["description"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        description.contains("Required identity fields: focused and gate all five"),
+        "{description}"
+    );
+}
+
+#[test]
+fn the_accept_evidence_description_says_a_note_never_closes_a_gate() {
+    let description = evidence_schema("plan.accept")["description"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        description.contains("which a note never closes"),
+        "{description}"
+    );
+}
+
+/// `impl` complete, `regression` (a gate) open and `release` waiting on it.
+async fn blocked_on_the_gate() -> (PlanServer, String) {
+    let server = server();
+    let graph = json!({
+        "deliverables": [
+            { "id": "impl", "owned_files": ["src/lib.rs"], "prerequisites": [],
+              "estimated_effort_hours": 2.0, "metadata": {} },
+            { "id": "regression", "owned_files": [],
+              "prerequisites": [{ "id": "impl", "consumes": "the integrated candidate" }],
+              "estimated_effort_hours": 1.0,
+              "metadata": { "kind": "gate", "evidence_scope": "gate", "candidate": "impl" } },
+            { "id": "release", "owned_files": ["CHANGELOG.md"],
+              "prerequisites": [{ "id": "regression", "consumes": "the green run" }],
+              "estimated_effort_hours": 1.0, "metadata": {} }
+        ],
+        "max_chained_dispatch": null
+    });
+    let resp = ok(&server, "plan.submit", json!({ "graph": graph })).await;
+    let plan_id = resp["plan_id"].as_str().unwrap().to_string();
+    complete_impl(&server, &plan_id, "t1").await;
+    (server, plan_id)
+}
+
+#[tokio::test]
+async fn explain_blocked_gate_reports_the_required_scope() {
+    let (server, plan_id) = blocked_on_the_gate().await;
+    let resp = ok(&server, "plan.explain", json!({ "plan_id": plan_id })).await;
+    assert_eq!(
+        resp["next_work"]["blocked_gate"]["items"][0]["required_scope"],
+        json!("gate")
+    );
+}
+
+#[tokio::test]
+async fn explain_blocked_gate_reports_the_required_identity_fields() {
+    let (server, plan_id) = blocked_on_the_gate().await;
+    let resp = ok(&server, "plan.explain", json!({ "plan_id": plan_id })).await;
+    assert_eq!(
+        resp["next_work"]["blocked_gate"]["items"][0]["required_identity_fields"],
+        json!([
+            "tree",
+            "dependency_lock",
+            "toolchain",
+            "test_contract",
+            "environment"
+        ])
+    );
+}
+
+// ── #143: plan.refresh_evidence and the accept response over MCP ────────────
+
+#[tokio::test]
+async fn refresh_evidence_records_new_evidence_over_mcp() {
+    let server = server();
+    let plan_id = submit(&server).await;
+    complete_impl(&server, &plan_id, "t1").await;
+    let resp = ok(
+        &server,
+        "plan.refresh_evidence",
+        json!({ "plan_id": plan_id, "deliverable_id": "impl", "caller_id": "worker",
+                "action": "refresh", "evidence": record("focused", "t2"),
+                "reason": "rebuilt on a clean runner" }),
+    )
+    .await;
+    assert_eq!(resp["evidence_recorded"], json!(true));
+}
+
+#[tokio::test]
+async fn refresh_evidence_accepts_id_as_an_alias() {
+    let server = server();
+    let plan_id = submit(&server).await;
+    complete_impl(&server, &plan_id, "t1").await;
+    let resp = ok(
+        &server,
+        "plan.refresh_evidence",
+        json!({ "plan_id": plan_id, "id": "impl", "caller_id": "worker",
+                "action": "invalidate", "reason": "bad runner" }),
+    )
+    .await;
+    assert_eq!(resp["changed"], json!(true));
+}
+
+#[tokio::test]
+async fn refresh_evidence_with_a_stale_cas_value_is_evidence_conflict() {
+    let server = server();
+    let plan_id = submit(&server).await;
+    complete_impl(&server, &plan_id, "t1").await;
+    let e = err(
+        &server,
+        "plan.refresh_evidence",
+        json!({ "plan_id": plan_id, "deliverable_id": "impl", "caller_id": "worker",
+                "action": "refresh", "evidence": record("focused", "t2"),
+                "reason": "rebuilt", "expected_latest": "sha256:not-the-latest" }),
+    )
+    .await;
+    assert!(e.message.starts_with("EVIDENCE_CONFLICT:"), "{}", e.message);
+}
+
+#[tokio::test]
+async fn accept_of_a_complete_deliverable_reports_nothing_recorded_over_mcp() {
+    let server = server();
+    let plan_id = submit(&server).await;
+    complete_impl(&server, &plan_id, "t1").await;
+    let resp = ok(
+        &server,
+        "plan.accept",
+        json!({ "plan_id": plan_id, "deliverable_id": "impl", "accepted_by": "pm",
+                "evidence": record("focused", "t2") }),
+    )
+    .await;
+    assert_eq!(
+        (
+            resp["ok"].clone(),
+            resp["evidence_recorded"].clone(),
+            resp["next_action"]["tool"].clone()
+        ),
+        (json!(true), json!(false), json!("plan.refresh_evidence"))
+    );
+}
+
+#[tokio::test]
+async fn explain_markdown_says_what_closes_the_blocking_gate() {
+    let (server, plan_id) = blocked_on_the_gate().await;
+    let resp = ok(
+        &server,
+        "plan.explain",
+        json!({ "plan_id": plan_id, "format": "markdown" }),
+    )
+    .await;
+    let markdown = resp["markdown"].as_str().unwrap_or_default().to_string();
+    assert!(
+        markdown.contains("(gate closes with a gate record: tree, dependency_lock"),
+        "{resp}"
+    );
+}

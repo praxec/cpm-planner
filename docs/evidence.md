@@ -87,10 +87,12 @@ of them is refused with `INVALID_EVIDENCE`.
 | Field | Value |
 |---|---|
 | `recorded_at` | RFC 3339 UTC time of the call. |
-| `recorded_by` | The `caller_id` of `plan.mark_status`, or the `accepted_by` of `plan.accept`. |
-| `via` | `"mark_status"` or `"accept"`. |
+| `recorded_by` | The `caller_id` of `plan.mark_status` or `plan.refresh_evidence`, or the `accepted_by` of `plan.accept`. |
+| `via` | `"mark_status"`, `"accept"`, `"refresh"` or `"invalidate"` (see [refreshing and invalidating evidence](#refreshing-and-invalidating-evidence)). |
 | `plan_revision` | The plan revision the record was stored against. |
 | `definition_digest` | `sha256:` plus the lowercase hex SHA-256 of the deliverable's canonical definition at that revision (see [the definition field](#the-definition-field)). |
+| `previous_identity` | Only on `refresh` and `invalidate` entries: the [identity digest](#identity-digest) of the newest record they supersede, absent when there was none. |
+| `reason` | Only on `refresh` and `invalidate` entries: the caller's reason. |
 
 ## Evidence identity, schema version 1
 
@@ -193,8 +195,64 @@ transaction before anything is written.
    Rule 1 still applies.
 
 An idempotent `plan.accept` of a deliverable already `Complete` stays a no-op
-and stores nothing. A record that rule 1 refuses rolls back the whole call,
+and stores nothing. Its response says so (`changed: false`,
+`evidence_recorded: false`) and, when it carried a record whose identity
+differs from the stored newest, names the `plan.refresh_evidence` call that
+would record it in `next_action`; see
+[refreshing and invalidating evidence](#refreshing-and-invalidating-evidence). A record that rule 1 refuses rolls back the whole call,
 like any other refused mark.
+
+### Closing a gate
+
+A worked example. The plan has a work deliverable that builds the integrated
+candidate and a gate that runs the full regression on it:
+
+```json
+{"id": "integration-candidate", "owned_files": ["src/lib.rs"], "prerequisites": []},
+{"id": "integration-gate", "owned_files": [], "prerequisites": ["integration-candidate"],
+ "metadata": {"kind": "gate", "evidence_scope": "gate", "candidate": "integration-candidate"}}
+```
+
+1. The worker completes the candidate under its lease, recording the identity
+   it built and checked:
+
+   ```json
+   {"tool": "plan.mark_status", "deliverable_id": "integration-candidate", "caller_id": "w1",
+    "status": {"status": "complete"},
+    "evidence": {"schema_version": 1, "scope": "focused", "summary": "unit tests: 214 passed",
+      "identity": {"schema_version": 1, "tree": "git-tree:4b825dc6", "dependency_lock": "sha256:9f2c0e1a",
+        "toolchain": "rustc 1.89.0; cargo-nextest 0.9.104", "test_contract": "nextest:unit@v3",
+        "environment": "linux-x86_64; ubuntu-24.04"}}}
+   ```
+
+2. CI runs the regression on that tree. The gate is never leased, so it
+   closes through `plan.accept` (or a lockless `plan.mark_status` complete)
+   with a `gate` record. Gate scope requires all five identity fields, and
+   with a candidate they must equal the candidate's newest identity, byte for
+   byte; the run itself is described in `summary` and `ref`:
+
+   ```json
+   {"tool": "plan.accept", "deliverable_id": "integration-gate", "accepted_by": "ci",
+    "evidence": {"schema_version": 1, "scope": "gate",
+      "summary": "cargo nextest run --all-targets: 812 passed, 0 failed",
+      "ref": "https://ci.example/runs/4411",
+      "identity": {"schema_version": 1, "tree": "git-tree:4b825dc6", "dependency_lock": "sha256:9f2c0e1a",
+        "toolchain": "rustc 1.89.0; cargo-nextest 0.9.104", "test_contract": "nextest:unit@v3",
+        "environment": "linux-x86_64; ubuntu-24.04"}}}
+   ```
+
+What goes wrong, and what the error says:
+
+| Call | Result |
+|---|---|
+| `"evidence": "merged PR, CI green"` | `EVIDENCE_REQUIRED`: a plain string never satisfies the scope; the message lists `tree, dependency_lock, toolchain, test_contract, environment` and an example record. |
+| A record with `"scope": "focused"` | `EVIDENCE_SCOPE_MISMATCH`: a focused record may not close a gate. |
+| A `gate` record without `toolchain` | `INVALID_EVIDENCE`: a gate record requires `identity.toolchain`. |
+| A `gate` record on another tree | `EVIDENCE_STALE`: `tree recorded <yours> vs <candidate's>`. |
+
+`plan.explain` lists a gate, and every deliverable blocked by one in
+`blocked_gate`, with `required_scope` and `required_identity_fields`, so the
+record shape is visible before the first attempt.
 
 ### Storage
 
@@ -215,8 +273,9 @@ keeps the newest 100 of the merged list, as now.
 |---|---|
 | `INVALID_EVIDENCE` | A record or identity is malformed: unknown field or `schema_version`, unknown scope, a value out of bounds, a required identity field missing, `party` on the wrong scope, or a server-added field supplied by the caller. |
 | `EVIDENCE_SCOPE_MISMATCH` | Rule 1. The message names the deliverable, its kind, the record's scope and the scopes allowed. |
-| `EVIDENCE_REQUIRED` | Rule 2. The message names the declared scope. |
-| `EVIDENCE_STALE` | Rule 3. The message names the candidate and the changed fields. |
+| `EVIDENCE_REQUIRED` | Rule 2, or rule 3 with no allowed record. The message names the scope, says that a plain string never satisfies it, lists the identity fields the scope requires (and, for a gate with a candidate, that they must equal the candidate's newest identity), and shows a one-line example record. |
+| `EVIDENCE_STALE` | Rule 3. The message names the candidate and the changed fields (`invalidated` when the candidate's evidence was [invalidated](#refreshing-and-invalidating-evidence)), then compares each recorded value with the candidate's and names the next action. |
+| `EVIDENCE_CONFLICT` | `plan.refresh_evidence` with an `expected_latest` that is not the newest identity digest. The message names the current digest and the retry. |
 
 String evidence keeps its current checks and codes (`INVALID_ACTUALS` on
 `plan.mark_status`).
@@ -320,6 +379,86 @@ the newest record whose scope may close it, else the newest record of any scope.
 | `entries` | Number of evidence entries of both kinds. |
 | `verdict` | The governing record's verdict; `unbound` when the deliverable holds only strings; `none` when it holds nothing. |
 | `record` | The governing record's status, or `null`. |
+
+## Refreshing and invalidating evidence
+
+A `Complete` deliverable's evidence can change without its definition
+changing: the artifact is re-verified on a new tree, or a run turns out to be
+wrong. `plan.mark_status` cannot reopen a `Complete` deliverable
+(`LOCK_NOT_HELD`, which names this tool), `plan.accept` of it stores nothing,
+and `plan.revise` is for real definition changes. `plan.refresh_evidence`
+is the explicit, append-only lifecycle in between.
+
+```json
+{"plan_id": "...", "deliverable_id": "build-candidate", "caller_id": "w1",
+ "action": "refresh", "evidence": {"schema_version": 1, "scope": "focused", "...": "..."},
+ "reason": "rebuilt on a clean runner", "expected_latest": "sha256:1111..."}
+```
+
+| Argument | Rule |
+|---|---|
+| `plan_id`, `plan`, `active`, `project` | The plan selector, as on `plan.accept`. Selected, unarchived variant only. |
+| `deliverable_id` (alias `id`) | A `Complete` deliverable; any other status is `INVALID_VALUE`. |
+| `caller_id` | Who; stored as `recorded_by`. No lease is needed or taken. |
+| `action` | `refresh` or `invalidate`. |
+| `evidence` | For `refresh`, required and a record (a note is `INVALID_EVIDENCE`); for `invalidate`, refused. |
+| `reason` | 1 to 2048 characters (`INVALID_VALUE`); stored on the entry. |
+| `expected_latest` | Optional compare-and-set: the [identity digest](#identity-digest) of the newest evidence the caller last saw, or `"none"` when there was none. |
+
+- **refresh** appends the record with `via: "refresh"`, `previous_identity`
+  and `reason`. The record is checked as a closing record (rules 1 to 3), on
+  every call, so it cannot be a record the deliverable could not close with.
+- **invalidate** appends an entry with `via: "invalidate"`, no identity, the
+  scope of the record it withdraws, `previous_identity` and `reason` (also as
+  its `summary`). While the newest record of a deliverable is an
+  invalidation, its status is `stale` with `changed` holding
+  `invalidated`, and every gate naming it as `metadata.candidate` refuses to
+  close (`EVIDENCE_STALE` on `invalidated`) and reads `stale` too, until a
+  refresh records new evidence.
+- **Idempotent retry.** A refresh whose identity digest equals the newest, or
+  an invalidation of evidence already invalidated, stores and audits nothing
+  and returns `changed: false`, also when its `expected_latest` is now out of
+  date.
+- **Compare-and-set.** Otherwise a given `expected_latest` must equal the
+  current newest digest; else the call is refused with `EVIDENCE_CONFLICT`,
+  naming the current digest. Of two refreshes that both saw `A`, the first
+  wins and the second gets the conflict.
+- **History is never rewritten.** Earlier entries stay, in order. As on
+  `plan.accept`, a deliverable at 100 entries drops its oldest entry first.
+  Each recorded refresh or invalidation is audited as
+  `plan.deliverable.evidence_refreshed` or
+  `plan.deliverable.evidence_invalidated`.
+- The status never changes, nothing is reopened, and no lease is involved.
+
+The response:
+
+| Field | Value |
+|---|---|
+| `changed`, `evidence_recorded` | `false` only for an idempotent retry. |
+| `previous_identity`, `latest_identity` | The newest identity digest before and after (`null` for none, and after an invalidation). |
+| `status` | The deliverable's status, `complete`. |
+| `stale_consumers` | Gates naming the deliverable as `metadata.candidate` that are complete or hold evidence, and whose evidence is not `current` against the latest identity (all of them after an invalidation), sorted: they must be re-run. |
+| `next_action` | `{tool, arguments, why}`: after an invalidation, the refresh of this deliverable; after a refresh with stale consumers, the first consumer's `plan.refresh_evidence` (when it is complete) or `plan.accept`, carrying a record with the new identity; else absent. |
+
+### Identity digest
+
+`previous_identity`, `latest_identity` and `expected_latest` name evidence by
+digest: `sha256:` plus the lowercase hex SHA-256 of the record's `identity`
+object serialised with sorted keys, or, for a record without an identity, of
+`{scope, summary, ref, party}`. An invalidation has no digest. The newest
+digest of a deliverable is that of its newest record (notes are skipped).
+`plan.accept` reports the same digests (`previous_identity`,
+`latest_identity`, `supplied_identity`).
+
+### Lease errors
+
+`LOCK_NOT_HELD` names the lease state and one next call:
+
+| State | When | Next |
+|---|---|---|
+| `no_lease` | Nobody holds a lease. | For a `Complete` deliverable, `plan.refresh_evidence` (or `plan.revise` for a real definition change); after a forced revision, `plan.acquire_cohort` on the revised contract; else `plan.acquire_cohort`. |
+| `held_by_other` | Another caller's live lease, named with its expiry. | Wait for it; an operator may `plan.force_release`, an owner may `plan.accept` with `override_lock`. |
+| `expired` | Another caller's lapsed lease, or (no lease now) the last one lapsed. | `plan.acquire_cohort` with `ids`, which reaps the lapsed lease. |
 
 ## Lint findings
 

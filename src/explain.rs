@@ -932,7 +932,22 @@ pub fn render_markdown(e: &Explanation) -> String {
                     (None, Some(b)) => format!(" ← `{}`", b.id),
                     (None, None) => String::new(),
                 };
-                format!("{}{extra}", label(&n.item.id, &n.item.title))
+                let closes = n.required_scope.map_or_else(String::new, |scope| {
+                    let fields: Vec<&str> = n
+                        .required_identity_fields
+                        .iter()
+                        .map(|f| f.as_str())
+                        .collect();
+                    if fields.is_empty() {
+                        format!(" (gate closes with a {scope} record)")
+                    } else {
+                        format!(
+                            " (gate closes with a {scope} record: {})",
+                            fields.join(", ")
+                        )
+                    }
+                });
+                format!("{}{extra}{closes}", label(&n.item.id, &n.item.title))
             })
             .collect();
         out.push_str(&format!(
