@@ -1,4 +1,11 @@
-//! [`JudgmentModel`] over Jev, via `rig-typesafeai`, pointed at OpenRouter.
+//! [`JudgmentModel`] over Jev, via `rig-typesafeai`, pointed at OpenRouter's
+//! System One route (`direct`) or TypeSafe's own (`typesafe`, #149).
+//!
+//! Both providers use the same wire: `JevConfig` sends `POST <endpoint>`
+//! with `Authorization: Bearer <key>` and a JSON body of `model`, `state`
+//! and `questions` (rig-typesafeai 0.47 `wire.rs`; its own default endpoint
+//! is `https://api.typesafe.ai/v1/systemone`). No OpenRouter `provider`
+//! preferences are sent on either route.
 //!
 //! The request and reply are `rig-typesafeai`'s (`JevConfig` encodes the
 //! request and `DynamicQuery` validates questions and answers), sent by
@@ -69,7 +76,7 @@ fn own_http_client() -> rig_reqwest::ReqwestClient {
     }
 }
 
-/// Jev on OpenRouter's System One endpoint. Every call is bounded by the
+/// Jev on OpenRouter's or TypeSafe's System One endpoint. Every call is bounded by the
 /// configured timeout. Each judge owns its HTTP client and connection pool;
 /// pooled connections are driven by the runtime that opened them, so use a
 /// judge from one tokio runtime (clones share the pool).
@@ -80,6 +87,7 @@ pub struct JevJudge {
     endpoint: String,
     timeout: Duration,
     key: ApiKey,
+    provider: &'static str,
 }
 
 impl JevJudge {
@@ -96,6 +104,7 @@ impl JevJudge {
             endpoint: config.jev_endpoint().to_string(),
             timeout: config.timeout(),
             key: config.api_key().clone(),
+            provider: config.review_provider(),
         }
     }
 
@@ -224,6 +233,7 @@ impl fmt::Debug for JevJudge {
             .field("model", &self.model_id)
             .field("endpoint", &self.endpoint)
             .field("timeout", &self.timeout)
+            .field("provider", &self.provider)
             .field("key", &self.key)
             .finish_non_exhaustive()
     }
@@ -264,5 +274,9 @@ impl JudgmentModel for JevJudge {
 
     fn model_id(&self) -> Option<String> {
         Some(self.model_id.clone())
+    }
+
+    fn provider(&self) -> &'static str {
+        self.provider
     }
 }

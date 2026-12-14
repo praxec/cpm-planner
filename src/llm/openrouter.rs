@@ -12,7 +12,8 @@ use super::LlmConfig;
 
 /// An OpenRouter client (rig-core's OpenAI-shaped client on the OpenRouter
 /// dialect) for `config`'s key. Use `.chat(config.llm_model())` for a model.
-/// Its `Debug` redacts the key.
+/// Its `Debug` redacts the key. Only for `direct` (OpenRouter) settings: a
+/// [`LlmConfig::typesafe`] key must never be handed to OpenRouter.
 pub fn chat_client(config: &LlmConfig) -> OpenAI {
     openrouter::new(config.api_key().expose())
 }

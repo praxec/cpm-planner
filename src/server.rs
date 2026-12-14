@@ -2053,6 +2053,39 @@ impl PlanServer {
         self
     }
 
+    /// Set `plan.review`'s judge for `CPM_REVIEW_PROVIDER=typesafe` from
+    /// [`LlmConfig::typesafe_from_env`]'s result: a TypeSafe key builds a
+    /// [`JevJudge`] on TypeSafe's API; no key leaves review unavailable with
+    /// [`crate::llm::TYPESAFE_NO_KEY_REASON`]; a [`ConfigError`] reports its
+    /// key-free reason. Every outcome reports provider `typesafe`, and none
+    /// falls back to OpenRouter.
+    pub fn with_typesafe_config(mut self, config: Result<Option<LlmConfig>, ConfigError>) -> Self {
+        let provider = crate::llm::PROVIDER_TYPESAFE;
+        self.judge = match config {
+            Ok(Some(config)) => {
+                tracing::info!(
+                    model = config.jev_model(),
+                    endpoint = ?config.jev_endpoint_host(),
+                    "plan.review enabled on TypeSafe's API"
+                );
+                ReviewJudge::Model(Arc::new(JevJudge::new(&config)))
+            }
+            Ok(None) => {
+                tracing::info!("no TypeSafe key configured; plan.review is unavailable");
+                ReviewJudge::Unusable {
+                    provider,
+                    reason: crate::llm::TYPESAFE_NO_KEY_REASON.to_string(),
+                }
+            }
+            Err(err) => {
+                let reason = err.review_reason();
+                tracing::warn!(%reason, "TypeSafe configuration unusable; plan.review is unavailable");
+                ReviewJudge::Unusable { provider, reason }
+            }
+        };
+        self
+    }
+
     /// Override the advertised server identity. Defaults to
     /// `("cpm-planner", CARGO_PKG_VERSION)`.
     pub fn with_identity(mut self, name: impl Into<String>, version: impl Into<String>) -> Self {
