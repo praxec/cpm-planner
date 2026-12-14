@@ -95,6 +95,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `INVALID_PATH` names the root and points to passing the plan inline with `graph` (#153).
 - A calendar pause inside a placed task counts in `calendar_wait_hours`, and its driving-chain link
   reports `waited_on: "calendar"` (#152).
+- The npm launcher extracts the Windows `.zip` with .NET `ZipFile.ExtractToDirectory` instead of
+  `Expand-Archive`, which fails on current Windows PowerShell with "Cannot find an overload for
+  ExtractToDirectory".
 
 ### Security
 
