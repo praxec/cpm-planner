@@ -1,0 +1,88 @@
+{
+  "as_of": "2026-03-02T13:00:00.000123Z",
+  "baseline_number": 1,
+  "backfilled": false,
+  "bac": 8.0,
+  "pv": 8.0,
+  "ev": 3.0,
+  "ac": 1.2830561399459839,
+  "sv": -5.0,
+  "cv": 1.7169438600540161,
+  "spi": 0.375,
+  "cpi": 2.338167428970337,
+  "eac": 3.421483039855957,
+  "etc": 2.1384267807006836,
+  "vac": 4.578516960144043,
+  "tcpi": 0.7443861365318298,
+  "undefined": [],
+  "rows": [
+    {
+      "id": "impl",
+      "budget": 2.0,
+      "pv": 2.0,
+      "earned_pct": 100.0,
+      "ev": 2.0,
+      "ac": 1.25,
+      "status": {
+        "status": "complete"
+      },
+      "calendar_wait_hours": 0.0
+    },
+    {
+      "id": "regression",
+      "budget": 1.0,
+      "pv": 1.0,
+      "earned_pct": 100.0,
+      "ev": 1.0,
+      "ac": 0.0,
+      "status": {
+        "status": "complete"
+      },
+      "calendar_wait_hours": 0.0
+    },
+    {
+      "id": "docs",
+      "budget": 3.0,
+      "pv": 3.0,
+      "earned_pct": 0.0,
+      "ev": 0.0,
+      "ac": 0.01666666753590107,
+      "status": {
+        "status": "ready"
+      },
+      "calendar_wait_hours": 0.0
+    },
+    {
+      "id": "polish",
+      "budget": 1.5,
+      "pv": 1.5,
+      "earned_pct": 0.0,
+      "ev": 0.0,
+      "ac": 0.01638944447040558,
+      "status": {
+        "status": "ready"
+      },
+      "calendar_wait_hours": 0.0
+    },
+    {
+      "id": "signoff",
+      "budget": 0.5,
+      "pv": 0.5,
+      "earned_pct": 0.0,
+      "ev": 0.0,
+      "ac": 0.0,
+      "status": {
+        "status": "ready"
+      },
+      "calendar_wait_hours": 0.0
+    }
+  ],
+  "critical_float_consumed_hours": 0.5,
+  "alerts": [],
+  "excluded_unbaselined": [
+    "notes"
+  ],
+  "schedule": "cpm",
+  "calendar_wait_hours": 0.0,
+  "archived": false
+}

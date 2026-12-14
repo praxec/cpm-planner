@@ -1,0 +1,5 @@
+{
+  "code": -32603,
+  "message": "LOCK_NOT_HELD: caller w2 does not hold lock on polish (held_by_other: w1 holds it until 2026-03-02T10:41:00.999+00:00); next: wait for w1's lease to end; an operator may plan.force_release {deliverable_id: \"polish\", reason} and an owner may plan.accept {deliverable_id: \"polish\", override_lock: true}",
+  "data": null
+}

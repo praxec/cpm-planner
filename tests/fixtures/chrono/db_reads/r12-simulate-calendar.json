@@ -1,0 +1,377 @@
+{
+  "start": "2026-03-02T09:00:00Z",
+  "lint": {
+    "clean": false,
+    "findings": [
+      {
+        "code": "GATE_WITHOUT_MILESTONE",
+        "severity": "warning",
+        "message": "gate 'regression' proves no milestone; add the acceptance point it exists for",
+        "ids": [
+          "regression"
+        ]
+      },
+      {
+        "code": "UNGATED_WORK",
+        "severity": "warning",
+        "message": "3 work deliverable(s) reach no gate, so nothing proves them; make a gate consume them or cut them",
+        "ids": [
+          "docs",
+          "polish",
+          "notes"
+        ]
+      },
+      {
+        "code": "NO_ARTIFACT",
+        "severity": "info",
+        "message": "'docs' declares no metadata.artifact",
+        "ids": [
+          "docs"
+        ]
+      },
+      {
+        "code": "NO_ARTIFACT",
+        "severity": "info",
+        "message": "'impl' declares no metadata.artifact",
+        "ids": [
+          "impl"
+        ]
+      },
+      {
+        "code": "NO_ARTIFACT",
+        "severity": "info",
+        "message": "'notes' declares no metadata.artifact",
+        "ids": [
+          "notes"
+        ]
+      },
+      {
+        "code": "NO_ARTIFACT",
+        "severity": "info",
+        "message": "'polish' declares no metadata.artifact",
+        "ids": [
+          "polish"
+        ]
+      },
+      {
+        "code": "NO_ARTIFACT",
+        "severity": "info",
+        "message": "'regression' declares no metadata.artifact",
+        "ids": [
+          "regression"
+        ]
+      },
+      {
+        "code": "NO_ARTIFACT",
+        "severity": "info",
+        "message": "'signoff' declares no metadata.artifact",
+        "ids": [
+          "signoff"
+        ]
+      },
+      {
+        "code": "NO_MILESTONE",
+        "severity": "info",
+        "message": "the graph defines no milestone",
+        "ids": []
+      }
+    ],
+    "waves": {
+      "gate_count": 1,
+      "wave_count": 1,
+      "work_hours": 7.5,
+      "gate_hours": 1.0,
+      "gate_fraction": 0.11764705926179886,
+      "waves": [
+        {
+          "wave": 1,
+          "gates": [
+            "regression"
+          ],
+          "deliverables": [
+            "impl"
+          ],
+          "work_hours": 2.0,
+          "gate_hours": 1.0,
+          "work_per_gate_hour": 2.0
+        }
+      ],
+      "milestones": [],
+      "ungated": [
+        "docs",
+        "polish",
+        "notes"
+      ]
+    }
+  },
+  "critical_path": [
+    "__start__",
+    "docs",
+    "notes",
+    "__finish__"
+  ],
+  "critical_path_hours": 4.0,
+  "schedule": [
+    {
+      "id": "__start__",
+      "es": 0.0,
+      "ef": 0.0,
+      "ls": 0.0,
+      "lf": 0.0,
+      "float": 0.0,
+      "critical": true,
+      "synthetic": true,
+      "free_float": 0.0,
+      "independent_float": 0.0,
+      "interfering_float": 0.0
+    },
+    {
+      "id": "impl",
+      "es": 0.0,
+      "ef": 2.0,
+      "ls": 0.5,
+      "lf": 2.5,
+      "float": 0.5,
+      "critical": false,
+      "synthetic": false,
+      "free_float": 0.0,
+      "independent_float": 0.0,
+      "interfering_float": 0.5
+    },
+    {
+      "id": "regression",
+      "es": 2.0,
+      "ef": 3.0,
+      "ls": 3.0,
+      "lf": 4.0,
+      "float": 1.0,
+      "critical": false,
+      "synthetic": false,
+      "free_float": 1.0,
+      "independent_float": 0.5,
+      "interfering_float": 0.0
+    },
+    {
+      "id": "docs",
+      "es": 0.0,
+      "ef": 3.0,
+      "ls": 0.0,
+      "lf": 3.0,
+      "float": 0.0,
+      "critical": true,
+      "synthetic": false,
+      "free_float": 0.0,
+      "independent_float": 0.0,
+      "interfering_float": 0.0
+    },
+    {
+      "id": "polish",
+      "es": 2.0,
+      "ef": 3.5,
+      "ls": 2.5,
+      "lf": 4.0,
+      "float": 0.5,
+      "critical": false,
+      "synthetic": false,
+      "free_float": 0.5,
+      "independent_float": 0.0,
+      "interfering_float": 0.0
+    },
+    {
+      "id": "signoff",
+      "es": 0.0,
+      "ef": 0.5,
+      "ls": 3.5,
+      "lf": 4.0,
+      "float": 3.5,
+      "critical": false,
+      "synthetic": false,
+      "free_float": 3.5,
+      "independent_float": 3.5,
+      "interfering_float": 0.0
+    },
+    {
+      "id": "notes",
+      "es": 3.0,
+      "ef": 4.0,
+      "ls": 3.0,
+      "lf": 4.0,
+      "float": 0.0,
+      "critical": true,
+      "synthetic": false,
+      "free_float": 0.0,
+      "independent_float": 0.0,
+      "interfering_float": 0.0
+    },
+    {
+      "id": "__finish__",
+      "es": 4.0,
+      "ef": 4.0,
+      "ls": 4.0,
+      "lf": 4.0,
+      "float": 0.0,
+      "critical": true,
+      "synthetic": true,
+      "free_float": 0.0,
+      "independent_float": 0.0,
+      "interfering_float": 0.0
+    }
+  ],
+  "milestones": [],
+  "resource_schedule": {
+    "start": "2026-03-02T09:00:00Z",
+    "makespan": 4.0,
+    "cpm_makespan": 4.0,
+    "rows": [
+      {
+        "id": "impl",
+        "resource": "agent",
+        "resources": {
+          "agent": 1
+        },
+        "start": 0.0,
+        "finish": 2.0,
+        "start_at": "2026-03-02T09:00:00Z",
+        "finish_at": "2026-03-02T11:00:00Z",
+        "calendars": [
+          "default"
+        ],
+        "calendar_wait_hours": 0.0,
+        "free_float": 0.0
+      },
+      {
+        "id": "regression",
+        "resource": "owner",
+        "resources": {
+          "owner": 1
+        },
+        "start": 2.0,
+        "finish": 3.0,
+        "start_at": "2026-03-02T11:00:00Z",
+        "finish_at": "2026-03-02T12:00:00Z",
+        "calendars": [
+          "owner"
+        ],
+        "calendar_wait_hours": 0.0,
+        "free_float": 1.0
+      },
+      {
+        "id": "docs",
+        "resource": "agent",
+        "resources": {
+          "agent": 1
+        },
+        "start": 0.0,
+        "finish": 3.0,
+        "start_at": "2026-03-02T09:00:00Z",
+        "finish_at": "2026-03-02T12:00:00Z",
+        "calendars": [
+          "default"
+        ],
+        "calendar_wait_hours": 0.0,
+        "free_float": 0.0
+      },
+      {
+        "id": "polish",
+        "resource": "agent",
+        "resources": {
+          "agent": 1
+        },
+        "start": 2.0,
+        "finish": 3.5,
+        "start_at": "2026-03-02T11:00:00Z",
+        "finish_at": "2026-03-02T12:30:00Z",
+        "calendars": [
+          "default"
+        ],
+        "calendar_wait_hours": 0.0,
+        "free_float": 0.5
+      },
+      {
+        "id": "signoff",
+        "resource": "owner",
+        "resources": {
+          "owner": 1
+        },
+        "start": 0.0,
+        "finish": 0.5,
+        "start_at": "2026-03-02T09:00:00Z",
+        "finish_at": "2026-03-02T09:30:00Z",
+        "calendars": [
+          "owner"
+        ],
+        "calendar_wait_hours": 0.0,
+        "free_float": 3.5
+      },
+      {
+        "id": "notes",
+        "resource": "agent",
+        "resources": {
+          "agent": 1
+        },
+        "start": 3.0,
+        "finish": 4.0,
+        "start_at": "2026-03-02T12:00:00Z",
+        "finish_at": "2026-03-02T13:00:00Z",
+        "calendars": [
+          "default"
+        ],
+        "calendar_wait_hours": 0.0,
+        "free_float": 0.0
+      }
+    ],
+    "load": [
+      {
+        "resource": "agent",
+        "capacity": 2,
+        "busy_hours": 7.5,
+        "available_hours": 8.0,
+        "utilisation": 0.9375
+      },
+      {
+        "resource": "owner",
+        "capacity": 1,
+        "busy_hours": 1.5,
+        "available_hours": 4.0,
+        "utilisation": 0.375
+      }
+    ],
+    "driving_chain": [
+      {
+        "id": "docs",
+        "waited_on": "start"
+      },
+      {
+        "id": "notes",
+        "waited_on": "dependency"
+      }
+    ],
+    "project_buffer_hours": 1.0,
+    "feeding_buffers": [],
+    "calendar_wait_hours": -0.0
+  },
+  "scorecard": {
+    "deliverables": 6,
+    "makespan": 4.0,
+    "resource_makespan": 4.0,
+    "critical_path_len": 2,
+    "critical_count": 2,
+    "near_critical_count": 0,
+    "total_float": 5.5,
+    "criticality_risk": 0.75,
+    "risk_band": "in_target",
+    "max_drag": [
+      "docs",
+      0.5
+    ],
+    "diameter": 4.0,
+    "cyclomatic_complexity": -1,
+    "complexity_flag": "in_target",
+    "merge_bias_count": 0,
+    "total_effort": 9.0,
+    "parallelism": 2.25,
+    "peak_load": 0.9375,
+    "lint_errors": 0,
+    "lint_warnings": 2
+  }
+}

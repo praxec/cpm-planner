@@ -1,0 +1,107 @@
+{
+  "schema": "cpm-planner/explain/v1",
+  "as_of": "2026-03-02T13:00:00.000123Z",
+  "plan": {
+    "plan_id": "plan_FIXTURE",
+    "name": "chrono",
+    "variant": "main",
+    "revision": 2
+  },
+  "deliverable": {
+    "id": "impl",
+    "title": "impl",
+    "status": "complete",
+    "kind": "work",
+    "owner": "agent",
+    "critical": false,
+    "float": 0.5,
+    "state": "complete",
+    "attempt_count": 1,
+    "failure_count": 0,
+    "lapse_count": 0,
+    "unlocks": [],
+    "unlocks_omitted": 0,
+    "feeds_milestones": [],
+    "feeds_milestones_omitted": 0,
+    "critical_path_impact": "Complete: no remaining schedule impact."
+  },
+  "next_work": {
+    "ready_critical": {
+      "total": 1,
+      "omitted": 0,
+      "items": [
+        {
+          "id": "docs",
+          "title": "docs",
+          "status": "ready",
+          "kind": "work",
+          "owner": "agent",
+          "float": 0.0,
+          "action": "acquire"
+        }
+      ]
+    },
+    "ready_slack": {
+      "total": 2,
+      "omitted": 0,
+      "items": [
+        {
+          "id": "polish",
+          "title": "polish",
+          "status": "ready",
+          "kind": "work",
+          "owner": "agent",
+          "float": 0.5,
+          "action": "acquire"
+        },
+        {
+          "id": "signoff",
+          "title": "signoff",
+          "status": "ready",
+          "kind": "manual",
+          "owner": "owner",
+          "float": 3.5,
+          "action": "accept"
+        }
+      ]
+    },
+    "blocked_dependency": {
+      "total": 1,
+      "omitted": 0,
+      "items": [
+        {
+          "id": "notes",
+          "title": "notes",
+          "status": "pending",
+          "kind": "work",
+          "owner": "agent",
+          "float": 0.0,
+          "blocked_by": {
+            "id": "docs",
+            "title": "docs"
+          }
+        }
+      ]
+    },
+    "blocked_manual": {
+      "total": 0,
+      "omitted": 0,
+      "items": []
+    },
+    "blocked_external": {
+      "total": 0,
+      "omitted": 0,
+      "items": []
+    },
+    "blocked_gate": {
+      "total": 0,
+      "omitted": 0,
+      "items": []
+    },
+    "file_conflicting": {
+      "total": 0,
+      "omitted": 0,
+      "items": []
+    }
+  }
+}

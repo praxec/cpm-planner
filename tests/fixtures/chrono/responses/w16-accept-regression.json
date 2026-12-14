@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "changed": true,
+  "evidence_recorded": true,
+  "status": {
+    "status": "complete"
+  },
+  "previous_identity": null,
+  "latest_identity": "sha256:73e713716c518a037b65abd25cbdf09f3f0b5c57ef25531e79a5c94659ea59fa",
+  "supplied_identity": "sha256:73e713716c518a037b65abd25cbdf09f3f0b5c57ef25531e79a5c94659ea59fa"
+}

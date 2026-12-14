@@ -1,0 +1,206 @@
+{
+  "plan_id": "plan_FIXTURE",
+  "deliverables": [
+    [
+      "impl",
+      {
+        "status": "complete"
+      },
+      1,
+      0,
+      0
+    ],
+    [
+      "regression",
+      {
+        "status": "complete"
+      },
+      0,
+      0,
+      0
+    ],
+    [
+      "docs",
+      {
+        "status": "ready"
+      },
+      1,
+      0,
+      1
+    ],
+    [
+      "polish",
+      {
+        "status": "ready"
+      },
+      1,
+      0,
+      0
+    ],
+    [
+      "signoff",
+      {
+        "status": "ready"
+      },
+      0,
+      0,
+      0
+    ],
+    [
+      "notes",
+      {
+        "status": "pending"
+      },
+      0,
+      0,
+      0
+    ]
+  ],
+  "critical_path": [
+    "__start__",
+    "docs",
+    "notes",
+    "__finish__"
+  ],
+  "critical_path_hours": 4.0,
+  "locks_held": [],
+  "critical_ids": [
+    "docs",
+    "notes"
+  ],
+  "schedule": [
+    {
+      "id": "__start__",
+      "es": 0.0,
+      "ef": 0.0,
+      "ls": 0.0,
+      "lf": 0.0,
+      "float": 0.0,
+      "critical": true,
+      "synthetic": true,
+      "free_float": 0.0,
+      "independent_float": 0.0,
+      "interfering_float": 0.0
+    },
+    {
+      "id": "impl",
+      "es": 0.0,
+      "ef": 2.0,
+      "ls": 0.5,
+      "lf": 2.5,
+      "float": 0.5,
+      "critical": false,
+      "synthetic": false,
+      "free_float": 0.0,
+      "independent_float": 0.0,
+      "interfering_float": 0.5
+    },
+    {
+      "id": "regression",
+      "es": 2.0,
+      "ef": 3.0,
+      "ls": 3.0,
+      "lf": 4.0,
+      "float": 1.0,
+      "critical": false,
+      "synthetic": false,
+      "free_float": 1.0,
+      "independent_float": 0.5,
+      "interfering_float": 0.0
+    },
+    {
+      "id": "docs",
+      "es": 0.0,
+      "ef": 3.0,
+      "ls": 0.0,
+      "lf": 3.0,
+      "float": 0.0,
+      "critical": true,
+      "synthetic": false,
+      "free_float": 0.0,
+      "independent_float": 0.0,
+      "interfering_float": 0.0
+    },
+    {
+      "id": "polish",
+      "es": 2.0,
+      "ef": 3.5,
+      "ls": 2.5,
+      "lf": 4.0,
+      "float": 0.5,
+      "critical": false,
+      "synthetic": false,
+      "free_float": 0.5,
+      "independent_float": 0.0,
+      "interfering_float": 0.0
+    },
+    {
+      "id": "signoff",
+      "es": 0.0,
+      "ef": 0.5,
+      "ls": 3.5,
+      "lf": 4.0,
+      "float": 3.5,
+      "critical": false,
+      "synthetic": false,
+      "free_float": 3.5,
+      "independent_float": 3.5,
+      "interfering_float": 0.0
+    },
+    {
+      "id": "notes",
+      "es": 3.0,
+      "ef": 4.0,
+      "ls": 3.0,
+      "lf": 4.0,
+      "float": 0.0,
+      "critical": true,
+      "synthetic": false,
+      "free_float": 0.0,
+      "independent_float": 0.0,
+      "interfering_float": 0.0
+    },
+    {
+      "id": "__finish__",
+      "es": 4.0,
+      "ef": 4.0,
+      "ls": 4.0,
+      "lf": 4.0,
+      "float": 0.0,
+      "critical": true,
+      "synthetic": true,
+      "free_float": 0.0,
+      "independent_float": 0.0,
+      "interfering_float": 0.0
+    }
+  ],
+  "ready": [
+    "docs",
+    "polish",
+    "signoff"
+  ],
+  "plan_complete": false,
+  "milestones": [],
+  "name": "chrono",
+  "variant": "main",
+  "selected": true,
+  "archived": false,
+  "active_plan": null,
+  "definition_drift": null,
+  "baseline": {
+    "baseline_number": 1,
+    "as_of": "2026-03-02T09:00:00Z",
+    "schedule": "cpm"
+  },
+  "threads": [
+    {
+      "thread": "core",
+      "holder": null,
+      "affine_caller": "w1",
+      "next_ready": "polish",
+      "completed": 1,
+      "total": 2
+    }
+  ],
+  "near_critical": []
+}
