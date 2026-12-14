@@ -270,16 +270,7 @@ pub(crate) fn plan_revision(
         .collect();
     while let Some(id) = ready.pop() {
         let d = new_by_id[id];
-        let derive = || {
-            if prereq_set(d)
-                .iter()
-                .all(|p| statuses.get(*p) == Some(&DeliverableStatus::Complete))
-            {
-                DeliverableStatus::Ready
-            } else {
-                DeliverableStatus::Pending
-            }
-        };
+        let derive = || crate::locks::rederive_status(d, &statuses);
         let status = match old.statuses.get(id) {
             Some(s)
                 if old_by_id.contains_key(id)

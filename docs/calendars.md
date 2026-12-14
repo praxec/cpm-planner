@@ -169,7 +169,11 @@ calendar they behave exactly as today.
   `plan.simulate` take a new optional `start` (RFC 3339, default the server
   clock's now); `plan.baseline` already has one. `start` is ignored when no
   calendar is given.
-- `lag_hours` on an edge is wall-clock hours (a wait, not work).
+- `lag_hours` on an edge is wall-clock hours (a wait, not work) for every
+  relationship type, and a negative lag (a lead) is wall-clock hours too:
+  an `ss` edge with `lag_hours: 4` starts the dependent 4 wall-clock hours
+  after the prerequisite starts, even if those hours are closed for one of
+  them ([precedence.md](precedence.md), #160).
 - `duration_hours` on a `wall_clock_only` deliverable is wall-clock hours.
 - Every other work length `L` is working hours on the deliverable's windows.
 
@@ -194,7 +198,12 @@ An always-open `W` (wall-clock only) makes all four plain arithmetic.
 
 For each deliverable, in the order levelling already chooses:
 
-1. `ready` = the latest prerequisite `finish + lag_hours`, or 0. On the
+1. `ready` = the latest bound of the prerequisite edges, or 0: `finish +
+   lag_hours` for `fs`, `start + lag_hours` for `ss`; a finish bound (`ff`:
+   `finish + lag_hours`, `sf`: `start + lag_hours`) becomes the latest start
+   whose work finishes at or after it, `retreat(W, bound, L)` (when the bound
+   falls in a closed gap of `W`, the work finishes just after the next
+   open). See [precedence.md](precedence.md). On the
    levelled schedule, `free` = the time the needed unit of every claimed pool
    becomes free, exactly as today; `unconstrained = max(ready, free)`. Without
    levelling (CPM, Monte Carlo) `unconstrained = ready`.
@@ -212,8 +221,14 @@ pauses, and continues at each following open until `L` working hours are
 done.
 
 - The **calendar wait** of a deliverable is
-  `calendar_wait_hours = start - unconstrained` (wall-clock hours, 0 when
-  `unconstrained` is inside a window).
+  `calendar_wait_hours = (start - unconstrained) + pause` in wall-clock
+  hours, where `pause = (finish - start) - L` is the closed time inside the
+  placed span (0 for a milestone and for `wall_clock_only`). It is 0 when
+  `unconstrained` is inside a window and the work fits in it. The pause
+  counts because it is a delay caused by the calendar exactly like a wait
+  before the start (#152): a 0.25 h step ready two minutes before a
+  Saturday close works two minutes, pauses about 38 hours until Monday's
+  open and reports `calendar_wait_hours` about 38.
 - A levelled unit is held from `start` to `finish`, closed gaps included: no
   other deliverable runs on it in between. (On a single shared calendar the
   gaps are closed for everyone anyway.)
@@ -249,7 +264,11 @@ back from the last finish, for the current link with `start` `s` and its
 
 1. If `s - u > 1e-4` the link reports `waited_on: "calendar"`,
    `waited_on_calendar: "<key>"` (its calendar keys joined with `+`, the way
-   `resource` joins pools) and `calendar_wait_hours: s - u`.
+   `resource` joins pools) and `calendar_wait_hours: s - u + pause`. The
+   same holds when `s - u` is 0 but the link paused inside its span
+   (`pause > 1e-4`, #152): a link that started as soon as it was ready and
+   then stopped for a closed window waited on the calendar, not on its
+   dependency.
 2. Otherwise it reports `start`, `dependency` or `resource` as today.
 3. Either way the walk continues from `u`, not `s`, with today's rules: to
    the prerequisite whose `finish + lag` equals `u`; else to the holder of a

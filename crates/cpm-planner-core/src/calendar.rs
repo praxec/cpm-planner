@@ -23,6 +23,9 @@ use std::collections::BTreeMap;
 const WEEK: f64 = 168.0;
 /// Tolerance for comparing window boundaries and remaining work, in hours.
 const TOL: f64 = 1e-9;
+/// Hours past the next open at which work finishes when its finish bound
+/// falls in a closed gap (see [`WorkWindows::start_to_finish_after`]).
+pub const FINISH_NUDGE: f64 = 1e-4;
 /// Maximum entries in a [`CalendarMap`], `default` included.
 pub const MAX_CALENDAR_ENTRIES: usize = 256;
 /// The fallback entry of a [`CalendarMap`].
@@ -604,6 +607,24 @@ impl WorkWindows {
             }
             left -= cur - open;
             cur = self.close_before(open);
+        }
+    }
+
+    /// The earliest start for work of `len` whose finish must be at or
+    /// after `f` (a finish-to-finish or start-to-finish bound, #160). When
+    /// `f` falls in a closed gap the work cannot finish there, so it
+    /// finishes [`FINISH_NUDGE`] hours after the next open; otherwise this
+    /// is [`Self::retreat`]. `f - len` (or `f` for `len <= 0`) when always
+    /// open.
+    pub fn start_to_finish_after(&self, f: f64, len: f64) -> f64 {
+        if len <= 0.0 {
+            return f;
+        }
+        let r = self.retreat(f, len);
+        if self.is_always_open() || self.advance(self.open_at(r), len) >= f - TOL {
+            r
+        } else {
+            self.retreat(self.open_at(f) + FINISH_NUDGE, len)
         }
     }
 

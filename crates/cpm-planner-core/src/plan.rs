@@ -572,6 +572,18 @@ pub struct ScheduleRow {
     /// True for the synthetic [`START_ID`] / [`FINISH_ID`] endpoint rows.
     #[serde(default)]
     pub synthetic: bool,
+    /// Hours the deliverable can slip without delaying any successor's
+    /// earliest dates or the project finish (#161).
+    #[serde(default)]
+    pub free_float: f32,
+    /// Free float left when every predecessor finishes as late as it may
+    /// (at least 0).
+    #[serde(default)]
+    pub independent_float: f32,
+    /// `float - free_float`: the part of total float shared with
+    /// successors.
+    #[serde(default)]
+    pub interfering_float: f32,
 }
 
 /// Errors returned by `cpm_planner::ports::Planner` methods.
