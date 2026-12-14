@@ -127,11 +127,73 @@ fn resolve_rejects_parent_traversal() {
     ));
 }
 
+fn invalid_path_reason<T: std::fmt::Debug>(r: Result<T, PlannerError>) -> String {
+    match r {
+        Err(PlannerError::InvalidPath { reason }) => reason,
+        other => panic!("expected INVALID_PATH, got {other:?}"),
+    }
+}
+
 #[test]
-fn resolve_rejects_absolute_path() {
+fn resolve_accepts_absolute_path_inside_root() {
     let (d, r) = root_with_git("abs");
     let abs = d.join(".cpm-planner/plans/a/b.json");
+    let f = r.resolve_plan_file(abs.to_str().unwrap()).unwrap();
+    assert_eq!(f.rel_path, ".cpm-planner/plans/a/b.json");
+}
+
+#[test]
+fn resolve_accepts_absolute_path_of_an_existing_plan_file() {
+    let (d, r) = root_with_git("absexisting");
+    std::fs::create_dir_all(d.join(".cpm-planner/plans/a")).unwrap();
+    std::fs::write(d.join(".cpm-planner/plans/a/b.json"), "{}").unwrap();
+    let abs = d.join(".cpm-planner/plans/a/b.json");
+    let f = r.resolve_plan_file(abs.to_str().unwrap()).unwrap();
+    assert_eq!((f.name.as_str(), f.variant.as_str()), ("a", "b"));
+}
+
+#[test]
+fn resolve_absolute_path_outside_root_names_the_root() {
+    let (_d, r) = root_with_git("absout");
+    let outside = tmp("absoutside");
+    let abs = outside.join(".cpm-planner/plans/a/b.json");
+    let reason = invalid_path_reason(r.resolve_plan_file(abs.to_str().unwrap()));
+    assert!(reason.contains(&format!("outside the project root '{}'", r.root().display())));
+}
+
+#[test]
+fn resolve_absolute_path_outside_root_points_to_inline_graph() {
+    let (_d, r) = root_with_git("absgraph");
+    let outside = tmp("absgraphout");
+    let abs = outside.join("scratch.json");
+    let reason = invalid_path_reason(r.resolve_plan_file(abs.to_str().unwrap()));
+    assert!(reason.contains("pass the plan inline with \"graph\""));
+}
+
+#[test]
+fn resolve_absolute_path_inside_root_keeps_the_shape_rule() {
+    let (d, r) = root_with_git("absshape");
+    let abs = d.join("scratch/b.json");
     assert!(is_invalid_path(r.resolve_plan_file(abs.to_str().unwrap())));
+}
+
+#[cfg(unix)]
+#[test]
+fn resolve_rejects_absolute_path_through_symlink_escaping_root() {
+    let (d, r) = root_with_git("abssym");
+    let outside = tmp("abssymout");
+    std::fs::create_dir_all(d.join(".cpm-planner/plans")).unwrap();
+    std::os::unix::fs::symlink(&*outside, d.join(".cpm-planner/plans/evil")).unwrap();
+    let abs = d.join(".cpm-planner/plans/evil/x.json");
+    let reason = invalid_path_reason(r.resolve_plan_file(abs.to_str().unwrap()));
+    assert!(reason.contains("outside the project root"));
+}
+
+#[test]
+fn resolve_rejects_absolute_path_with_parent_traversal_out_of_root() {
+    let (d, r) = root_with_git("absdots");
+    let abs = format!("{}/../x/.cpm-planner/plans/a/b.json", d.display());
+    assert!(is_invalid_path(r.resolve_plan_file(&abs)));
 }
 
 #[cfg(unix)]

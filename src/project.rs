@@ -293,9 +293,8 @@ impl ProjectRoot {
             };
             parts.push(c.to_string());
         }
-        if parts.is_empty() {
-            return Err(outside());
-        }
+        // The root itself joins to "", which fails the shape check with the
+        // usual "path must be ..." message.
         Ok(parts.join("/"))
     }
 
