@@ -352,7 +352,13 @@ fn consumes_quality_findings(graph: &PlanGraph) -> Vec<LintFinding> {
                 ));
             }
             repeated
-                .entry(crate::lint_rules::repeat_key(&normalized, &dependent.id))
+                .entry(if dependent.metadata.get("release").is_some() {
+                    // Compiler-generated release edges name their consumer
+                    // by design; keep their exact text as the key.
+                    normalized.clone()
+                } else {
+                    crate::lint_rules::repeat_key(&normalized, &dependent.id)
+                })
                 .or_default()
                 .push((dependent.id.clone(), prerequisite.id().to_string()));
             if by_id

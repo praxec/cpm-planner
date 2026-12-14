@@ -1457,6 +1457,9 @@ async fn plan_lint_path_roundtrip() {
     let dir = temp_project();
     let server = rooted_server(&dir);
     write_plan_file(&dir, "web", "main", lintable_graph()).await;
+    // lintable_graph claims src/*.rs; with a root, OWNED_FILE_UNROOTED (#156)
+    // needs src/ to exist.
+    std::fs::create_dir_all(dir.join("src")).unwrap();
     let resp = server
         .dispatch_call(call_args(
             "plan.lint",
