@@ -8,7 +8,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
+use crate::time::{SignedDuration, UtcDateTime};
 
 use crate::BasicCpmPlanner;
 use crate::audit::NullAuditSink;
@@ -21,16 +21,16 @@ use crate::ports::Planner;
 const EPS: f32 = 1e-4;
 
 #[derive(Clone)]
-struct Clock(Arc<Mutex<DateTime<Utc>>>);
+struct Clock(Arc<Mutex<UtcDateTime>>);
 
 impl Clock {
-    fn start() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 1, 5, 9, 0, 0).unwrap()
+    fn start() -> UtcDateTime {
+        UtcDateTime::from_ymd_hms(2026, 1, 5, 9, 0, 0).unwrap()
     }
 
     fn advance_minutes(&self, minutes: i64) {
         let mut now = self.0.lock().unwrap();
-        *now += chrono::Duration::minutes(minutes);
+        *now += SignedDuration::from_mins(minutes);
     }
 }
 
@@ -196,7 +196,7 @@ async fn store_quarantine_records_expired_lease_hours_up_to_expiry() {
     acquire(&planner, &plan, "a").await;
     planner
         .store()
-        .quarantine_expired(Clock::start() + chrono::Duration::hours(5))
+        .quarantine_expired(Clock::start() + SignedDuration::from_hours(5))
         .unwrap();
     assert!(near(leased(&planner, &plan, "a"), 1.0));
 }

@@ -13,6 +13,7 @@
 
 use std::sync::Arc;
 
+use cpm_planner::time::{SignedDuration, UtcDateTime};
 use cpm_planner::{
     BasicCpmPlanner, PlanServer, TOOL_ACCEPT, TOOL_ACQUIRE_COHORT, TOOL_FORCE_RELEASE,
     TOOL_HEARTBEAT, TOOL_MARK_STATUS, TOOL_STATUS, TOOL_SUBMIT,
@@ -769,10 +770,9 @@ async fn plan_heartbeat_accepts_ttl_seconds() {
 
 #[tokio::test]
 async fn plan_acquire_cohort_reports_needs_operator_when_lapse_limited() {
-    use chrono::{Duration as ChronoDuration, TimeZone, Utc};
     use std::sync::Mutex;
 
-    let t0 = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let t0 = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
     let now = Arc::new(Mutex::new(t0));
     let clock_now = now.clone();
     let planner = BasicCpmPlanner::with_parts(
@@ -791,7 +791,7 @@ async fn plan_acquire_cohort_reports_needs_operator_when_lapse_limited() {
     };
     for round in 1..=cpm_planner::MAX_LAPSES {
         server.dispatch_call(acquire()).await.expect("acquire ok");
-        *now.lock().unwrap() = t0 + ChronoDuration::minutes(5 * i64::from(round));
+        *now.lock().unwrap() = t0 + SignedDuration::from_mins(5 * i64::from(round));
     }
     let resp = server.dispatch_call(acquire()).await.expect("acquire ok");
     assert_eq!(
@@ -1876,14 +1876,13 @@ async fn negative_earned_pct_is_invalid_actuals() {
 
 // ── Earned value: plan.baseline / plan.ev / plan.snapshot (P5) ──────────────
 
-fn ev_t0() -> chrono::DateTime<chrono::Utc> {
-    use chrono::TimeZone;
-    chrono::Utc.with_ymd_and_hms(2026, 1, 5, 0, 0, 0).unwrap()
+fn ev_t0() -> UtcDateTime {
+    UtcDateTime::from_ymd_hms(2026, 1, 5, 0, 0, 0).unwrap()
 }
 
 /// A server whose planner clock is frozen at [`ev_t0`] plus `hours`.
 fn clocked_server(hours: i64) -> PlanServer {
-    let now = ev_t0() + chrono::Duration::hours(hours);
+    let now = ev_t0() + SignedDuration::from_hours(hours);
     let planner = BasicCpmPlanner::with_parts(
         Arc::new(cpm_planner::audit::NullAuditSink),
         std::time::Duration::from_secs(3600),
@@ -2219,7 +2218,7 @@ async fn plan_ev_and_snapshot_never_serialise_unexplained_null_or_non_finite() {
             }
             call_ok(&server, TOOL_MARK_STATUS, mark).await;
         }
-        let as_of = |h: u64| (ev_t0() + chrono::Duration::hours(h as i64 - 10)).to_rfc3339();
+        let as_of = |h: u64| (ev_t0() + SignedDuration::from_hours(h as i64 - 10)).to_rfc3339();
         let report = call_ok(
             &server,
             "plan.ev",

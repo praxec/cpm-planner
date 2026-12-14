@@ -45,8 +45,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::time::UtcDateTime;
 use anyhow::{Context, anyhow};
-use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::earned_value::PlanBaseline;
@@ -172,9 +172,9 @@ pub(crate) fn backend(err: impl Into<anyhow::Error>) -> PlannerError {
     PlannerError::BackendError(err.into())
 }
 
-/// Convert a stored microsecond timestamp back into a `DateTime<Utc>`.
-fn dt_from_micros(us: i64, column: &str) -> Result<DateTime<Utc>, PlannerError> {
-    DateTime::from_timestamp_micros(us)
+/// Convert a stored microsecond timestamp back into a `UtcDateTime`.
+fn dt_from_micros(us: i64, column: &str) -> Result<UtcDateTime, PlannerError> {
+    UtcDateTime::from_timestamp_micros(us)
         .ok_or_else(|| backend(anyhow!("corrupt timestamp in column {column}: {us}")))
 }
 
@@ -245,7 +245,17 @@ fn read_receipt(path: &Path) -> anyhow::Result<Option<StateReceipt>> {
 }
 
 fn backup_state(path: &Path) -> anyhow::Result<PathBuf> {
-    let stamp = Utc::now().format("%Y%m%dT%H%M%S%.6fZ");
+    let now = UtcDateTime::now().civil();
+    let stamp = format!(
+        "{:04}{:02}{:02}T{:02}{:02}{:02}.{:06}Z",
+        now.year(),
+        now.month(),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second(),
+        now.subsec_nanosecond() / 1_000
+    );
     let backup = PathBuf::from(format!("{}.backup-{stamp}", path.display()));
     let source = Connection::open(path)
         .with_context(|| format!("opening durable state {} for backup", path.display(),))?;
@@ -442,7 +452,7 @@ impl SqlitePlanStore {
             conn: Mutex::new(conn),
             receipt_path,
         };
-        match store.quarantine_expired(Utc::now()) {
+        match store.quarantine_expired(UtcDateTime::now()) {
             Ok(_) => {}
             Err(err) if is_readonly_error(&err) => {
                 // Reads stay available and change nothing; every write still
@@ -502,7 +512,7 @@ impl SqlitePlanStore {
     /// `attempt_count` and `failure_count` are preserved
     /// untouched. Returns the number of expired locks reaped. Public so
     /// operators/tests can force a sweep; `open` runs it automatically.
-    pub fn quarantine_expired(&self, now: DateTime<Utc>) -> anyhow::Result<usize> {
+    pub fn quarantine_expired(&self, now: UtcDateTime) -> anyhow::Result<usize> {
         let mut conn = self
             .conn
             .lock()
@@ -658,7 +668,7 @@ impl SqlitePlanStore {
         }
 
         let (plan_id, mut state) = build()?;
-        insert_plan(&tx, &plan_id, &mut state, Utc::now())?;
+        insert_plan(&tx, &plan_id, &mut state, UtcDateTime::now())?;
         tx.execute(
             "INSERT INTO submit_dedup (graph_hash, plan_id) VALUES (?1, ?2)",
             params![graph_hash, plan_id.0],
@@ -1312,7 +1322,7 @@ pub(crate) fn insert_plan(
     tx: &Transaction<'_>,
     plan_id: &PlanId,
     state: &mut PlanState,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> Result<(), PlannerError> {
     let graph_json = serde_json::to_string(&state.graph).map_err(backend)?;
     let result_json = serde_json::to_string(&state.cached_result).map_err(backend)?;
@@ -1442,6 +1452,7 @@ mod tests {
     use super::*;
     use crate::plan::Deliverable;
     use crate::task::CriticalPathResult;
+    use crate::time::SignedDuration;
 
     /// An environment lookup over a fixed set of variables, so path tests
     /// never touch (or race on) the real process environment.
@@ -1534,7 +1545,7 @@ mod tests {
             })
             .unwrap();
 
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         store
             .mutate_plan(&plan_id, |state| {
                 state
@@ -1547,7 +1558,7 @@ mod tests {
                         deliverable_id: "d1".to_string(),
                         caller_id: CallerId("c1".to_string()),
                         acquired_at: now,
-                        expires_at: now + chrono::Duration::seconds(60),
+                        expires_at: now + SignedDuration::from_secs(60),
                     },
                 );
                 Ok(())

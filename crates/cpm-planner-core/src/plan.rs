@@ -15,7 +15,7 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use crate::time::UtcDateTime;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -628,7 +628,7 @@ pub enum PlannerError {
     #[error("LOCK_EXPIRED: lock on {deliverable_id} expired at {expired_at}")]
     LockExpired {
         deliverable_id: String,
-        expired_at: DateTime<Utc>,
+        expired_at: UtcDateTime,
     },
 
     /// `acquire_cohort` discovered that the candidate deliverable's

@@ -22,7 +22,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use crate::time::UtcDateTime;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -603,7 +603,7 @@ pub struct StoredRecord {
     pub party: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<Identity>,
-    pub recorded_at: DateTime<Utc>,
+    pub recorded_at: UtcDateTime,
     pub recorded_by: String,
     pub via: Via,
     pub plan_revision: u32,
@@ -621,7 +621,7 @@ impl StoredRecord {
     /// Stamp `record` with its server-added fields.
     pub fn new(
         record: EvidenceRecord,
-        recorded_at: DateTime<Utc>,
+        recorded_at: UtcDateTime,
         recorded_by: impl Into<String>,
         via: Via,
         plan_revision: u32,
@@ -932,7 +932,7 @@ pub struct RecordStatus {
     pub target_source: Option<String>,
     pub changed: Vec<FieldChange>,
     pub unknown: Vec<IdentityField>,
-    pub recorded_at: Option<DateTime<Utc>>,
+    pub recorded_at: Option<UtcDateTime>,
     pub recorded_by: Option<String>,
 }
 
@@ -1217,7 +1217,7 @@ pub(crate) fn check_call(
     let closing_record: Option<StoredRecord> = match incoming {
         Some(record) => Some(StoredRecord::new(
             record.clone(),
-            DateTime::<Utc>::UNIX_EPOCH,
+            UtcDateTime::UNIX_EPOCH,
             "",
             Via::MarkStatus,
             0,
@@ -1384,7 +1384,7 @@ pub(crate) fn prepare_evidence(
     closing: bool,
     recorded_by: &str,
     via: Via,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> Result<Option<crate::ev_store::EvidenceAppend>, PlannerError> {
     let Some(d) = graph.deliverables.iter().find(|d| d.id == deliverable_id) else {
         return Err(PlannerError::DeliverableNotFound {
@@ -1581,7 +1581,7 @@ pub(crate) fn lock_not_held(
     state: &crate::locks::PlanState,
     deliverable_id: &str,
     caller_id: &crate::plan::CallerId,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> PlannerError {
     use crate::plan::DeliverableStatus;
     let caller = caller_id.0.as_str();

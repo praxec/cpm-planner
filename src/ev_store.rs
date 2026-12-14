@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use crate::time::UtcDateTime;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::calendar::CalendarSpec;
@@ -33,14 +33,14 @@ pub(crate) struct StoredBaseline {
     pub(crate) baseline: Baseline,
     /// Why this baseline was taken; `None` for a first baseline without one.
     pub(crate) reason: Option<String>,
-    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) created_at: UtcDateTime,
 }
 
 /// One stored EV snapshot.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct EvSnapshot {
-    pub(crate) taken_at: DateTime<Utc>,
-    pub(crate) as_of: DateTime<Utc>,
+    pub(crate) taken_at: UtcDateTime,
+    pub(crate) as_of: UtcDateTime,
     pub(crate) summary: serde_json::Value,
 }
 
@@ -153,8 +153,8 @@ pub(crate) fn head_revision(conn: &Connection, plan_id: &PlanId) -> Result<u32, 
     Ok(max.unwrap_or(1))
 }
 
-fn dt(us: i64, column: &str) -> Result<DateTime<Utc>, PlannerError> {
-    DateTime::from_timestamp_micros(us).ok_or_else(|| {
+fn dt(us: i64, column: &str) -> Result<UtcDateTime, PlannerError> {
+    UtcDateTime::from_timestamp_micros(us).ok_or_else(|| {
         backend(anyhow::anyhow!(
             "corrupt timestamp in column {column}: {us}"
         ))
@@ -231,7 +231,7 @@ pub(crate) fn add_leased_hours(
     plan_id: &PlanId,
     deliverable_id: &str,
     hours: f32,
-    at: DateTime<Utc>,
+    at: UtcDateTime,
 ) -> Result<(), PlannerError> {
     conn.execute(
         "INSERT INTO ev_actuals (plan_id, deliverable_id, leased_hours, updated_at_us)
@@ -259,7 +259,7 @@ pub(crate) fn record_reported(
     plan_id: &PlanId,
     deliverable_id: &str,
     report: &ReportedActuals,
-    at: DateTime<Utc>,
+    at: UtcDateTime,
 ) -> Result<(), PlannerError> {
     let stored: Option<String> = conn
         .query_row(
@@ -319,7 +319,7 @@ pub(crate) fn freeze_removed(
     conn: &Connection,
     plan_id: &PlanId,
     frozen: &[(String, u8)],
-    at: DateTime<Utc>,
+    at: UtcDateTime,
 ) -> Result<(), PlannerError> {
     for (id, pct) in frozen {
         conn.execute(
@@ -345,7 +345,7 @@ pub(crate) fn reopen_readded(
     conn: &Connection,
     plan_id: &PlanId,
     ids: &[String],
-    at: DateTime<Utc>,
+    at: UtcDateTime,
 ) -> Result<(), PlannerError> {
     for id in ids {
         conn.execute(
@@ -372,7 +372,7 @@ pub(crate) fn carry_actuals(
     from: &PlanId,
     to: &PlanId,
     ids: &[String],
-    at: DateTime<Utc>,
+    at: UtcDateTime,
 ) -> Result<(), PlannerError> {
     if ids.is_empty() {
         return Ok(());
@@ -419,7 +419,7 @@ pub(crate) fn insert_baseline(
     plan_id: &PlanId,
     baseline: &Baseline,
     reason: Option<&str>,
-    created_at: DateTime<Utc>,
+    created_at: UtcDateTime,
 ) -> Result<(), PlannerError> {
     let calendar = baseline
         .calendar
@@ -453,7 +453,7 @@ pub(crate) fn insert_baseline(
 pub(crate) fn plan_created_at(
     conn: &Connection,
     plan_id: &PlanId,
-) -> Result<Option<DateTime<Utc>>, PlannerError> {
+) -> Result<Option<UtcDateTime>, PlannerError> {
     let us: Option<i64> = conn
         .query_row(
             "SELECT created_at_us FROM plans WHERE plan_id = ?1",
@@ -600,8 +600,8 @@ fn load_baseline_schedule(
 pub(crate) fn insert_snapshot(
     conn: &Connection,
     plan_id: &PlanId,
-    taken_at: DateTime<Utc>,
-    as_of: DateTime<Utc>,
+    taken_at: UtcDateTime,
+    as_of: UtcDateTime,
     summary: &serde_json::Value,
 ) -> Result<(), PlannerError> {
     let baseline_number = summary
@@ -699,7 +699,7 @@ pub(crate) fn alert_window(
     conn: &Connection,
     plan_id: &PlanId,
     baseline_number: u32,
-    position: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    position: Option<(UtcDateTime, UtcDateTime)>,
     limit: usize,
 ) -> Result<Vec<EvSnapshot>, PlannerError> {
     let as_of = position.map(|(a, _)| a.timestamp_micros());
@@ -737,7 +737,7 @@ pub(crate) fn alert_window(
 pub(crate) fn latest_taken_at(
     conn: &Connection,
     plan_id: &PlanId,
-) -> Result<Option<DateTime<Utc>>, PlannerError> {
+) -> Result<Option<UtcDateTime>, PlannerError> {
     let us: Option<i64> = conn
         .query_row(
             "SELECT MAX(taken_at_us) FROM ev_snapshots WHERE plan_id = ?1",
@@ -767,10 +767,11 @@ mod tests {
     use crate::locks::PlanState;
     use crate::plan::{Deliverable, DeliverableStatus, PlanGraph};
     use crate::plan_store::SqlitePlanStore;
-    use chrono::TimeZone;
+    use crate::time::SignedDuration;
+    use crate::time::UtcDateTime;
 
-    fn at(h: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 1, 5, h, 0, 0).unwrap()
+    fn at(h: u32) -> UtcDateTime {
+        UtcDateTime::from_ymd_hms(2026, 1, 5, h, 0, 0).unwrap()
     }
 
     fn store_with_plan() -> (SqlitePlanStore, PlanId) {
@@ -1174,7 +1175,7 @@ mod tests {
         store
             .write_tx(|tx| {
                 for i in 0..101 {
-                    let t = at(0) + chrono::Duration::minutes(i);
+                    let t = at(0) + SignedDuration::from_mins(i);
                     insert_snapshot(
                         tx,
                         &plan_id,

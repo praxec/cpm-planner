@@ -47,8 +47,8 @@ use crate::portfolio::{Archived, Revised, Selected, Synced, VariantInfo};
 use crate::ports::Planner;
 use crate::project::ProjectRoot;
 use crate::revise::RevisionDiff;
+use crate::time::{SignedDuration, UtcDateTime};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use execution_policy::classify::{FailureClass, RetryDecision};
 use serde_json::json;
 
@@ -120,7 +120,7 @@ pub const DEFAULT_EFFORT_HOURS: f32 = 1.0;
 
 /// Pluggable clock. Tests inject a closure backed by a shared instant so
 /// TTL expiry is deterministic without `std::thread::sleep`.
-pub type ClockFn = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+pub type ClockFn = Arc<dyn Fn() -> UtcDateTime + Send + Sync>;
 
 /// Open-source CPM planner with file-aware locking.
 pub struct BasicCpmPlanner {
@@ -147,9 +147,9 @@ impl BasicCpmPlanner {
     }
 
     /// Construct a planner with the supplied audit sink and the default
-    /// TTL. The real `Utc::now` is used as the clock.
+    /// TTL. The real `UtcDateTime::now` is used as the clock.
     pub fn with_audit(audit: Arc<dyn AuditSink>) -> Self {
-        Self::with_parts(audit, DEFAULT_TTL, Arc::new(Utc::now))
+        Self::with_parts(audit, DEFAULT_TTL, Arc::new(UtcDateTime::now))
     }
 
     /// Simulate a stored plan's graph read-only: nothing is written and no
@@ -196,7 +196,7 @@ impl BasicCpmPlanner {
     /// store, with the default TTL and real clock. This is the durable,
     /// cross-process configuration used by the MCP server binary.
     pub fn with_store(store: SqlitePlanStore, audit: Arc<dyn AuditSink>) -> Self {
-        Self::with_store_parts(store, audit, DEFAULT_TTL, Arc::new(Utc::now))
+        Self::with_store_parts(store, audit, DEFAULT_TTL, Arc::new(UtcDateTime::now))
     }
 
     /// Full-parts constructor over an explicit store.
@@ -353,7 +353,7 @@ impl BasicCpmPlanner {
     }
 
     /// The planner clock's now (the injected clock in tests).
-    pub fn now(&self) -> DateTime<Utc> {
+    pub fn now(&self) -> UtcDateTime {
         (self.clock)()
     }
 
@@ -591,7 +591,7 @@ fn make_portfolio_revised_event(
 
 /// Audit trail of a committed revision: reaped (expired) locks, locks the
 /// forced revision released, then the revision itself.
-fn revision_events(plan_id: &PlanId, revised: &Revised, now: DateTime<Utc>) -> Vec<AuditEvent> {
+fn revision_events(plan_id: &PlanId, revised: &Revised, now: UtcDateTime) -> Vec<AuditEvent> {
     if revised.no_op {
         return Vec::new();
     }
@@ -633,7 +633,7 @@ fn make_portfolio_selected_event(outcome: &SelectOutcome) -> AuditEvent {
 /// forced selection released, the selection itself, then `plan.completed`
 /// when the carry-over completed the newly selected plan. A no-op selection
 /// is not audited.
-fn selection_events(selected: &Selected, now: DateTime<Utc>) -> Vec<AuditEvent> {
+fn selection_events(selected: &Selected, now: UtcDateTime) -> Vec<AuditEvent> {
     if !selected.outcome.changed {
         return Vec::new();
     }
@@ -665,7 +665,7 @@ fn archive_events(
     variant: Option<&str>,
     archived: bool,
     outcome: &Archived,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> Vec<AuditEvent> {
     if !outcome.changed() {
         return Vec::new();
@@ -712,7 +712,7 @@ fn sync_outcome(
     project: &str,
     name: String,
     variant: String,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> (SyncOutcome, Vec<AuditEvent>) {
     let outcome = |plan_id, revision, created, changed, diff| SyncOutcome {
         plan_id,
@@ -804,7 +804,7 @@ fn make_released_event(lock: &LockInfo, reason: &str) -> AuditEvent {
         }))
 }
 
-fn make_expired_event(lock: &LockInfo, expired_at: DateTime<Utc>) -> AuditEvent {
+fn make_expired_event(lock: &LockInfo, expired_at: UtcDateTime) -> AuditEvent {
     AuditEvent::new("plan.lock.expired")
         .with_actor(lock.caller_id.as_str())
         .with_payload(json!({
@@ -944,7 +944,7 @@ fn complete_deliverable(
     deliverable_id: &str,
     audit_buf: &mut Vec<AuditEvent>,
     release_reason: &str,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> bool {
     let was_complete = all_complete(state);
     if let Some(lock) = state.end_lease(deliverable_id, now) {
@@ -976,7 +976,7 @@ fn reconcile_child_nodes(
     plan_id: &PlanId,
     state: &mut PlanState,
     audit_buf: &mut Vec<AuditEvent>,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> Result<(), PlannerError> {
     let ids = crate::child_plans::derived_completions(tx, plan_id, &state.graph, &state.statuses)?;
     for id in ids {
@@ -1299,7 +1299,7 @@ impl Planner for BasicCpmPlanner {
     async fn ev(
         &self,
         plan_id: &PlanId,
-        as_of: Option<DateTime<Utc>>,
+        as_of: Option<UtcDateTime>,
     ) -> Result<crate::earned_value::EvReport, PlannerError> {
         self.ev_report(plan_id, as_of)
     }
@@ -1461,8 +1461,8 @@ impl Planner for BasicCpmPlanner {
         .min(self.max_ttl);
         let now = self.now();
         let expires_at = now
-            + chrono::Duration::from_std(self.effective_ttl(ttl))
-                .expect("INVARIANT: planner TTL fits in chrono::Duration");
+            + SignedDuration::try_from(self.effective_ttl(ttl))
+                .expect("INVARIANT: planner TTL fits in SignedDuration");
 
         // Whole acquire body runs inside one immediate sqlite transaction —
         // that's what gives us atomicity against concurrent acquirers,
@@ -2118,8 +2118,8 @@ impl Planner for BasicCpmPlanner {
         let now = self.now();
         let explicit_ttl = ttl.is_some();
         let expires_at = now
-            + chrono::Duration::from_std(self.effective_ttl(ttl))
-                .expect("INVARIANT: planner TTL fits in chrono::Duration");
+            + SignedDuration::try_from(self.effective_ttl(ttl))
+                .expect("INVARIANT: planner TTL fits in SignedDuration");
 
         self.store.mutate_executable_plan(&plan_id, |state| {
             if state

@@ -131,6 +131,7 @@
 // old paths so `cpm_planner::schedule::compute_cpm` and friends keep working;
 // `plan` re-exports the core graph model and adds the execution types.
 pub(crate) use cpm_planner_core::graph;
+pub use cpm_planner_core::time;
 pub use cpm_planner_core::{
     algorithm, calendar, drag, earned_value, estimator, monte_carlo, network_health,
     resource_schedule, risk, schedule, task, validate,

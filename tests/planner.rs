@@ -1198,7 +1198,7 @@ async fn with_max_ttl_is_capped_at_thirty_days() {
         .unwrap();
     let lock = &cohort.rows[0].lock;
     assert_eq!(
-        (lock.expires_at - lock.acquired_at).num_seconds(),
+        (lock.expires_at - lock.acquired_at).as_secs(),
         30 * 24 * 60 * 60
     );
 }

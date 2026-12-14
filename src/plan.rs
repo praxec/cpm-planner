@@ -43,7 +43,7 @@ pub use cpm_planner_core::plan::*;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use crate::time::UtcDateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::earned_value::{BaselineTaken, PlanBaseline};
@@ -652,10 +652,10 @@ pub struct LockInfo {
     pub plan_id: PlanId,
     pub deliverable_id: String,
     pub caller_id: CallerId,
-    pub acquired_at: DateTime<Utc>,
+    pub acquired_at: UtcDateTime,
     /// TTL deadline. After this instant, the lock is treated as expired
     /// and the Planner is free to release it on any subsequent operation.
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: UtcDateTime,
 }
 
 /// One row in a [`Cohort`]: a deliverable held under a single lock.
@@ -894,6 +894,7 @@ pub struct PlanStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::SignedDuration;
 
     /// SPEC §33 audit fixup (F5 INTERFACE_GAP-001) — Cohort tightened
     /// from parallel vectors to `Vec<CohortRow>`, but the JSON wire
@@ -903,7 +904,7 @@ mod tests {
     #[test]
     fn cohort_wire_shape_preserves_two_array_layout() -> Result<(), serde_json::Error> {
         let plan_id = PlanId("plan_x".to_string());
-        let now = chrono::Utc::now();
+        let now = UtcDateTime::now();
         let cohort = Cohort {
             plan_id: plan_id.clone(),
             blocked: vec![],
@@ -926,7 +927,7 @@ mod tests {
                         deliverable_id: "d1".to_string(),
                         caller_id: CallerId("c1".to_string()),
                         acquired_at: now,
-                        expires_at: now + chrono::Duration::seconds(60),
+                        expires_at: now + SignedDuration::from_secs(60),
                     },
                 },
                 CohortRow {
@@ -946,7 +947,7 @@ mod tests {
                         deliverable_id: "d2".to_string(),
                         caller_id: CallerId("c1".to_string()),
                         acquired_at: now,
-                        expires_at: now + chrono::Duration::seconds(60),
+                        expires_at: now + SignedDuration::from_secs(60),
                     },
                 },
             ],
@@ -983,7 +984,7 @@ mod tests {
     /// array and drop the unpaired entry.
     #[test]
     fn cohort_rejects_mismatched_deliverables_and_locks_lengths() {
-        let now = chrono::Utc::now();
+        let now = UtcDateTime::now();
         // Two deliverables but only one lock — the historical truncating impl
         // would have dropped d2 silently.
         let wire = serde_json::json!({
@@ -1010,7 +1011,7 @@ mod tests {
                     "deliverable_id": "d1",
                     "caller_id": "c1",
                     "acquired_at": now,
-                    "expires_at": now + chrono::Duration::seconds(60)
+                    "expires_at": now + SignedDuration::from_secs(60)
                 }
             ]
         });

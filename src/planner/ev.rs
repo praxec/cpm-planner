@@ -27,7 +27,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use crate::time::{SignedDuration, UtcDateTime};
 use rusqlite::Transaction;
 use serde_json::json;
 
@@ -88,7 +88,7 @@ fn alert_ratios(
     tx: &Transaction<'_>,
     plan_id: &PlanId,
     number: u32,
-    position: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    position: Option<(UtcDateTime, UtcDateTime)>,
     limit: usize,
 ) -> Result<Vec<EvSummary>, PlannerError> {
     let rows = ev_store::alert_window(tx, plan_id, number, position, limit)?;
@@ -256,7 +256,7 @@ pub(super) fn insert_first_baseline(
     tx: &Transaction<'_>,
     plan_id: &PlanId,
     state: &PlanState,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> Result<(BaselineTaken, AuditEvent), PlannerError> {
     let baseline = build_baseline(&state.graph, &state.cached_result, now, None, 1)?;
     ev_store::insert_baseline(tx, plan_id, &baseline, Some(FIRST_EXECUTION_REASON), now)?;
@@ -293,7 +293,7 @@ impl BasicCpmPlanner {
         tx: &Transaction<'_>,
         plan_id: &PlanId,
         state: &PlanState,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         audit: &mut Vec<AuditEvent>,
     ) -> Result<Option<BaselineTaken>, PlannerError> {
         if ev_store::latest_baseline(tx, plan_id)?.is_some() {
@@ -462,7 +462,7 @@ impl BasicCpmPlanner {
     pub(super) fn ev_report(
         &self,
         plan_id: &PlanId,
-        as_of: Option<DateTime<Utc>>,
+        as_of: Option<UtcDateTime>,
     ) -> Result<EvReport, PlannerError> {
         let as_of = as_of.unwrap_or_else(|| self.now());
         let (graph, statuses, baseline, actuals, ratios, variant) = self.store.read_tx(|tx| {
@@ -536,7 +536,7 @@ impl BasicCpmPlanner {
                 .baseline;
             let actuals = ev_store::load_actuals(tx, plan_id)?;
             let taken_at = match ev_store::latest_taken_at(tx, plan_id)? {
-                Some(last) if now <= last => last + chrono::Duration::microseconds(1),
+                Some(last) if now <= last => last + SignedDuration::from_micros(1),
                 _ => now,
             };
             let mut ratios =

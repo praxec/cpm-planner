@@ -2,7 +2,6 @@
 //! lags and leads across CPM, levelling, Monte Carlo and execution
 //! readiness (`docs/precedence.md`).
 
-use chrono::{DateTime, Utc};
 use cpm_planner::BasicCpmPlanner;
 use cpm_planner::calendar::{CalendarSpec, ScheduleCalendar};
 use cpm_planner::monte_carlo::{MonteCarloRequest, monte_carlo};
@@ -16,6 +15,7 @@ use cpm_planner::resource_schedule::{
     resource_schedule_on_calendar,
 };
 use cpm_planner::schedule::{compute_cpm, schedule_rows};
+use cpm_planner::time::UtcDateTime;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -302,7 +302,7 @@ fn levelled_driving_chain_walks_an_ss_link_to_its_prerequisite() {
     assert_eq!(ids, ["a", "b"]);
 }
 
-fn at(s: &str) -> DateTime<Utc> {
+fn at(s: &str) -> UtcDateTime {
     s.parse().expect("rfc3339")
 }
 

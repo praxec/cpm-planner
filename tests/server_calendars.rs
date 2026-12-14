@@ -6,12 +6,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use cpm_planner::calendar::{CalendarSpec, ScheduleCalendar};
 use cpm_planner::monte_carlo::MonteCarloRequest;
 use cpm_planner::plan::PlanGraph;
 use cpm_planner::resource_schedule::ScheduleRequest;
 use cpm_planner::simulate::SimulateRequest;
+use cpm_planner::time::UtcDateTime;
 use cpm_planner::{BasicCpmPlanner, PlanServer};
 use rmcp::model::{CallToolRequestParams, ErrorCode, JsonObject};
 use serde_json::{Value, json};
@@ -20,10 +20,8 @@ use serde_json::{Value, json};
 const START: &str = "2026-11-13T19:00:00Z";
 const CLOCK: &str = "2026-11-16T14:00:00Z";
 
-fn instant(text: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(text)
-        .expect("rfc3339")
-        .with_timezone(&Utc)
+fn instant(text: &str) -> UtcDateTime {
+    text.parse::<UtcDateTime>().expect("rfc3339")
 }
 
 fn server() -> PlanServer {

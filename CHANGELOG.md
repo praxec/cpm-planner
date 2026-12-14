@@ -103,6 +103,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The OpenRouter key is only sent to openrouter.ai: a `CPM_JEV_ENDPOINT` on another host is
   refused (#149).
+- chrono (unmaintained, RUSTSEC-2026-0543) is replaced by jiff. Times keep their exact text in
+  stores, plan responses and messages; the public time type is now `cpm_planner::time::UtcDateTime`
+  and durations are `jiff::SignedDuration` (#168).
 
 ## [0.8.0] - 2026-11-13
 

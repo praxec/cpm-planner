@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
+use crate::time::UtcDateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::overview::{
@@ -48,7 +48,7 @@ pub struct ExplainRequest {
     pub deliverable_id: Option<String>,
     /// The snapshot instant (EV status date, lease expiry). Defaults to the
     /// wall clock.
-    pub as_of: Option<DateTime<Utc>>,
+    pub as_of: Option<UtcDateTime>,
     /// Entries per list, `1..=MAX_LIMIT`; `None` is [`DEFAULT_LIMIT`].
     pub limit: Option<usize>,
 }
@@ -68,7 +68,7 @@ impl ExplainRequest {
         self
     }
 
-    pub fn with_as_of(mut self, as_of: DateTime<Utc>) -> Self {
+    pub fn with_as_of(mut self, as_of: UtcDateTime) -> Self {
         self.as_of = Some(as_of);
         self
     }
@@ -98,7 +98,7 @@ pub async fn explain<P: Planner + ?Sized>(
 ) -> Result<Explanation, PlannerError> {
     let limit = effective_limit(req.limit)?;
     let plan_id = planner.resolve_plan(req.plan).await?;
-    let as_of = req.as_of.unwrap_or_else(Utc::now);
+    let as_of = req.as_of.unwrap_or_else(UtcDateTime::now);
     let snapshot = read_snapshot(planner, &plan_id, as_of).await?;
     build_explanation(&snapshot, req.deliverable_id.as_deref(), limit)
 }
@@ -112,7 +112,7 @@ pub async fn explain<P: Planner + ?Sized>(
 pub struct Explanation {
     /// Always [`EXPLAIN_SCHEMA`].
     pub schema: String,
-    pub as_of: DateTime<Utc>,
+    pub as_of: UtcDateTime,
     pub plan: ExplainPlan,
     /// The deliverable asked about; omitted when none was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,7 +150,7 @@ pub enum DeliverableState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeaseView {
     pub caller_id: String,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: UtcDateTime,
     /// `expires_at <= as_of`: the next mutating call reaps it.
     pub expired: bool,
 }
@@ -374,7 +374,7 @@ pub fn preview_cohort(snapshot: &PlanSnapshot, index: &PlanIndex<'_>) -> CohortP
     preview
 }
 
-fn live_leases(locks: &[LockInfo], as_of: DateTime<Utc>) -> impl Iterator<Item = &LockInfo> {
+fn live_leases(locks: &[LockInfo], as_of: UtcDateTime) -> impl Iterator<Item = &LockInfo> {
     locks.iter().filter(move |l| l.expires_at > as_of)
 }
 

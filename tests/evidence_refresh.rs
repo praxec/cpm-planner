@@ -11,7 +11,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
 use cpm_planner::BasicCpmPlanner;
 use cpm_planner::evidence::{
     EvidenceRecord, Identity, IdentityField, Scope, StoredEvidence, Verdict, record_digest,
@@ -21,6 +20,7 @@ use cpm_planner::plan::{
     MarkStatusRequest, PlanGraph, PlanId, RefreshEvidenceRequest, RefreshOutcome, SyncRequest,
 };
 use cpm_planner::ports::Planner;
+use cpm_planner::time::{SignedDuration, UtcDateTime};
 use serde_json::{Value, json};
 
 // ---------------------------------------------------------------------------
@@ -87,18 +87,18 @@ fn worker() -> CallerId {
 }
 
 /// A planner whose clock the test moves.
-struct Clock(Arc<Mutex<DateTime<Utc>>>);
+struct Clock(Arc<Mutex<UtcDateTime>>);
 
 impl Clock {
     fn advance(&self, seconds: i64) {
         let mut now = self.0.lock().unwrap();
-        *now += chrono::Duration::seconds(seconds);
+        *now += SignedDuration::from_secs(seconds);
     }
 }
 
 async fn demo() -> (BasicCpmPlanner, PlanId, Clock) {
     let now = Arc::new(Mutex::new(
-        Utc.with_ymd_and_hms(2026, 12, 1, 9, 0, 0).unwrap(),
+        UtcDateTime::from_ymd_hms(2026, 12, 1, 9, 0, 0).unwrap(),
     ));
     let read = Arc::clone(&now);
     let planner = BasicCpmPlanner::new().with_clock(Arc::new(move || *read.lock().unwrap()));

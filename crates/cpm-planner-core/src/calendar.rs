@@ -14,7 +14,7 @@
 //! start.
 
 use crate::plan::PlannerError;
-use chrono::{DateTime, Datelike, Duration, Timelike, Utc};
+use crate::time::{SignedDuration, UtcDateTime};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -307,7 +307,7 @@ impl CalendarMap {
     /// The windows of calendar `keys` (their intersection) anchored at
     /// `start`. An empty `keys` is always open. `None` when the
     /// intersection has no open time in a week.
-    pub fn windows(&self, keys: &[String], start: DateTime<Utc>) -> Option<WorkWindows> {
+    pub fn windows(&self, keys: &[String], start: UtcDateTime) -> Option<WorkWindows> {
         let mut weekly: Option<Vec<(f64, f64)>> = None;
         for key in keys {
             let own = self
@@ -420,24 +420,24 @@ impl<'de> Deserialize<'de> for CalendarSpec {
 #[serde(deny_unknown_fields)]
 pub struct ScheduleCalendar {
     pub calendar: CalendarSpec,
-    pub start: DateTime<Utc>,
+    pub start: UtcDateTime,
 }
 
 impl ScheduleCalendar {
-    pub fn new(calendar: CalendarSpec, start: DateTime<Utc>) -> Self {
+    pub fn new(calendar: CalendarSpec, start: UtcDateTime) -> Self {
         Self { calendar, start }
     }
 
     /// The instant `hours` wall-clock hours after the plan start, to the
     /// millisecond.
-    pub fn instant(&self, hours: f64) -> DateTime<Utc> {
+    pub fn instant(&self, hours: f64) -> UtcDateTime {
         instant_after(self.start, hours)
     }
 }
 
 /// The instant `hours` wall-clock hours after `start`, to the millisecond.
-pub fn instant_after(start: DateTime<Utc>, hours: f64) -> DateTime<Utc> {
-    start + Duration::milliseconds((hours * 3_600_000.0).round() as i64)
+pub fn instant_after(start: UtcDateTime, hours: f64) -> UtcDateTime {
+    start + SignedDuration::from_millis((hours * 3_600_000.0).round() as i64)
 }
 
 /// Open time of one deliverable, anchored at a plan start. Times passed to
@@ -465,12 +465,12 @@ impl WorkWindows {
 
     /// The windows of one calendar anchored at `start`. Assumes a
     /// validated calendar.
-    pub fn of(calendar: &Calendar, start: DateTime<Utc>) -> Self {
+    pub fn of(calendar: &Calendar, start: UtcDateTime) -> Self {
         Self::from_weekly(calendar.weekly_intervals(), start)
             .expect("INVARIANT: a validated calendar has open time every week")
     }
 
-    fn from_weekly(weekly: Vec<(f64, f64)>, start: DateTime<Utc>) -> Option<Self> {
+    fn from_weekly(weekly: Vec<(f64, f64)>, start: UtcDateTime) -> Option<Self> {
         let per_week: f64 = weekly.iter().map(|(a, b)| b - a).sum();
         if per_week <= TOL {
             return None;
@@ -478,8 +478,8 @@ impl WorkWindows {
         if per_week >= WEEK - TOL {
             return Some(Self::always_open());
         }
-        let anchor = f64::from(start.weekday().num_days_from_monday()) * 24.0
-            + f64::from(start.num_seconds_from_midnight()) / 3600.0
+        let anchor = f64::from(start.days_from_monday()) * 24.0
+            + f64::from(start.seconds_from_midnight()) / 3600.0
             + f64::from(start.nanosecond()) / 3.6e12;
         Some(Self {
             weekly,
@@ -672,7 +672,7 @@ mod tests {
         }
     }
 
-    fn at(s: &str) -> DateTime<Utc> {
+    fn at(s: &str) -> UtcDateTime {
         s.parse().expect("rfc3339")
     }
 

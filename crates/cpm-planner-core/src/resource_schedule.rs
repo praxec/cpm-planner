@@ -11,7 +11,7 @@ use crate::calendar::{CalendarMap, CalendarSpec, ScheduleCalendar, WorkWindows, 
 use crate::estimator::EffortEstimator;
 use crate::plan::{Deliverable, FINISH_ID, PlanGraph, PlannerError};
 use crate::task::{CriticalPathResult, DependencyLink};
-use chrono::{DateTime, Utc};
+use crate::time::UtcDateTime;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -81,10 +81,10 @@ pub struct ScheduledRow {
     pub finish: f32,
     /// `start` as an RFC 3339 UTC instant; calendar schedules only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_at: Option<DateTime<Utc>>,
+    pub start_at: Option<UtcDateTime>,
     /// `finish` as an RFC 3339 UTC instant; calendar schedules only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finish_at: Option<DateTime<Utc>>,
+    pub finish_at: Option<UtcDateTime>,
     /// Calendar keys whose windows this deliverable works in (`[]` for
     /// `wall_clock_only`); calendar schedules only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,7 +159,7 @@ pub struct FeedingBuffer {
 pub struct ResourceSchedule {
     /// The plan start hour 0 refers to; calendar schedules only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start: Option<DateTime<Utc>>,
+    pub start: Option<UtcDateTime>,
     pub makespan: f32,
     /// Unconstrained CPM makespan, for comparison (on a calendar, the
     /// calendar CPM forward pass on the same windows).
@@ -344,7 +344,7 @@ type ChainStep<H> = (usize, WaitKind, Option<String>, Option<H>);
 #[doc(hidden)]
 pub struct Clock {
     map: CalendarMap,
-    start: DateTime<Utc>,
+    start: UtcDateTime,
     keys: Vec<Vec<String>>,
     windows: Vec<WorkWindows>,
 }
@@ -405,7 +405,7 @@ impl Clock {
         (s, self.windows[i].advance(s, len))
     }
 
-    fn instant(&self, hours: f64) -> DateTime<Utc> {
+    fn instant(&self, hours: f64) -> UtcDateTime {
         instant_after(self.start, hours)
     }
 }

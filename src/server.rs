@@ -111,7 +111,7 @@ use crate::project::ProjectRoot;
 use crate::resource_schedule::{ScheduleRequest, resource_schedule_on_calendar};
 use crate::review::{Judge, ReviewReport, ReviewRequest, ReviewScope};
 use crate::simulate::SimulateRequest;
-use chrono::{DateTime, Utc};
+use crate::time::UtcDateTime;
 use rmcp::ErrorData as McpError;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation,
@@ -449,7 +449,7 @@ struct ScheduleToolArgs {
     calendar: Option<Value>,
     /// Plan start for a calendar placement; defaults to the planner clock.
     #[serde(default)]
-    start: Option<DateTime<Utc>>,
+    start: Option<UtcDateTime>,
     /// Threshold of the `near_critical` list (#161); default 10% of the
     /// CPM makespan.
     #[serde(default)]
@@ -476,7 +476,7 @@ struct SimulateToolArgs {
     #[serde(default)]
     calendar: Option<Value>,
     #[serde(default)]
-    start: Option<DateTime<Utc>>,
+    start: Option<UtcDateTime>,
 }
 
 // ── Portfolio tool args ─────────────────────────────────────────────────────
@@ -605,7 +605,7 @@ struct BaselineArgs {
     #[serde(default)]
     project: Option<String>,
     #[serde(default)]
-    start: Option<DateTime<Utc>>,
+    start: Option<UtcDateTime>,
     /// Absent inherits the previous baseline's calendar, `null` counts
     /// wall-clock hours, an object is one calendar or a per-resource map.
     #[serde(default)]
@@ -613,7 +613,7 @@ struct BaselineArgs {
     #[serde(default)]
     reason: Option<String>,
     #[serde(default)]
-    backfill_from: Option<DateTime<Utc>>,
+    backfill_from: Option<UtcDateTime>,
     #[serde(default)]
     capacities: Option<std::collections::BTreeMap<String, u32>>,
     #[serde(default)]
@@ -637,7 +637,7 @@ struct EvArgs {
     #[serde(default)]
     project: Option<String>,
     #[serde(default)]
-    as_of: Option<DateTime<Utc>>,
+    as_of: Option<UtcDateTime>,
 }
 
 /// `plan.snapshot`: append an EV snapshot and render the history.
@@ -653,7 +653,7 @@ struct SnapshotArgs {
     #[serde(default)]
     project: Option<String>,
     #[serde(default)]
-    as_of: Option<DateTime<Utc>>,
+    as_of: Option<UtcDateTime>,
     #[serde(default)]
     format: SnapshotFormat,
 }
@@ -706,7 +706,7 @@ struct OverviewArgs {
     #[serde(default)]
     project: Option<String>,
     #[serde(default)]
-    as_of: Option<DateTime<Utc>>,
+    as_of: Option<UtcDateTime>,
     #[serde(default)]
     detail: Detail,
     #[serde(default)]
@@ -735,7 +735,7 @@ struct ExplainArgs {
     #[serde(default)]
     deliverable_id: Option<String>,
     #[serde(default)]
-    as_of: Option<DateTime<Utc>>,
+    as_of: Option<UtcDateTime>,
     #[serde(default)]
     limit: Option<usize>,
     #[serde(default)]
@@ -781,7 +781,7 @@ struct CrashToolArgs {
     #[serde(default)]
     target_hours: Option<f32>,
     #[serde(default)]
-    target_finish: Option<DateTime<Utc>>,
+    target_finish: Option<UtcDateTime>,
     #[serde(default)]
     capacities: Option<std::collections::BTreeMap<String, u32>>,
     #[serde(default)]
@@ -791,7 +791,7 @@ struct CrashToolArgs {
     #[serde(default, alias = "calendar")]
     calendars: Option<Value>,
     #[serde(default)]
-    start: Option<DateTime<Utc>>,
+    start: Option<UtcDateTime>,
     #[serde(default)]
     near_critical_hours: Option<f32>,
 }
@@ -2332,7 +2332,7 @@ impl PlanServer {
     fn schedule_calendar(
         &self,
         calendar: Option<Value>,
-        start: Option<DateTime<Utc>>,
+        start: Option<UtcDateTime>,
     ) -> Result<Option<ScheduleCalendar>, McpError> {
         let Some(calendar) = calendar else {
             return Ok(None);
@@ -3165,7 +3165,7 @@ impl PlanServer {
                         None,
                     ));
                 };
-                (finish - start).num_milliseconds() as f32 / 3_600_000.0
+                (finish - start).as_millis() as f32 / 3_600_000.0
             }
             _ => {
                 return Err(McpError::invalid_params(

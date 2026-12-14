@@ -47,7 +47,7 @@ use crate::resource_schedule::{
 };
 use crate::schedule::{compute_cpm, effort_basis};
 use crate::task::CriticalPathResult;
-use chrono::{DateTime, Duration, Utc};
+use crate::time::{SignedDuration, UtcDateTime};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -87,7 +87,7 @@ fn one() -> f32 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Baseline {
     pub number: u32,
-    pub start: DateTime<Utc>,
+    pub start: UtcDateTime,
     /// `None` means wall-clock hours. A single calendar is the plan clock
     /// (rows in its working hours); a per-resource map is the resource clock
     /// (rows in wall-clock hours from `start`, PV inside each row's windows).
@@ -216,7 +216,7 @@ pub struct Actuals {
     /// When a revise removed this deliverable from the graph; cleared when a
     /// later revise adds the id back.
     #[serde(default)]
-    pub removed_at: Option<DateTime<Utc>>,
+    pub removed_at: Option<UtcDateTime>,
     /// Earned percent frozen at removal (100 if it was `Complete`, else its
     /// earned percent under its rule then). A removed baseline row earns
     /// this share of its budget.
@@ -315,7 +315,7 @@ pub struct EvSummary {
 pub struct EvReport {
     /// PV status date. EV and AC reflect progress and actuals recorded up
     /// to the moment the report was computed.
-    pub as_of: DateTime<Utc>,
+    pub as_of: UtcDateTime,
     pub baseline_number: u32,
     /// True when the baseline was taken with `backfill_from`.
     #[serde(default)]
@@ -438,8 +438,8 @@ fn earned_pct(rule: EarningRule, status: &DeliverableStatus, reported: Option<u8
 /// without a calendar, else the calendar's working hours (its windows open
 /// at `day_start` local time; `00:00` by default).
 pub fn elapsed_hours(
-    start: DateTime<Utc>,
-    as_of: DateTime<Utc>,
+    start: UtcDateTime,
+    as_of: UtcDateTime,
     calendar: Option<&Calendar>,
 ) -> Result<f32, PlannerError> {
     if as_of <= start {
@@ -454,8 +454,8 @@ pub fn elapsed_hours(
 }
 
 /// Wall-clock hours from `start` to `at` (negative before `start`).
-fn wall_hours(start: DateTime<Utc>, at: DateTime<Utc>) -> f64 {
-    (at - start).num_milliseconds() as f64 / 3_600_000.0
+fn wall_hours(start: UtcDateTime, at: UtcDateTime) -> f64 {
+    (at - start).as_millis() as f64 / 3_600_000.0
 }
 
 /// Check a plan-clock calendar; a map is checked when it is placed.
@@ -475,7 +475,7 @@ fn validate_single(calendar: Option<&CalendarSpec>) -> Result<(), PlannerError> 
 pub fn build_baseline(
     graph: &PlanGraph,
     cpm: &CriticalPathResult,
-    start: DateTime<Utc>,
+    start: UtcDateTime,
     calendar: Option<CalendarSpec>,
     number: u32,
 ) -> Result<Baseline, PlannerError> {
@@ -529,7 +529,7 @@ pub fn build_baseline(
 pub fn build_levelled_baseline(
     graph: &PlanGraph,
     cpm: &CriticalPathResult,
-    start: DateTime<Utc>,
+    start: UtcDateTime,
     calendar: Option<CalendarSpec>,
     number: u32,
     req: &ScheduleRequest,
@@ -587,7 +587,7 @@ pub fn build_levelled_baseline(
 /// [`PlannerError::InvalidValue`].
 pub fn build_baseline_on_calendar(
     graph: &PlanGraph,
-    start: DateTime<Utc>,
+    start: UtcDateTime,
     calendar: CalendarSpec,
     number: u32,
     resource_key: &str,
@@ -700,7 +700,7 @@ impl Slot {
 
 /// The parts of a baseline that do not come from the rows.
 struct Frozen {
-    start: DateTime<Utc>,
+    start: UtcDateTime,
     calendar: Option<CalendarSpec>,
     number: u32,
     finish_hours: f32,
@@ -764,7 +764,7 @@ enum PvClock<'a> {
     Resource {
         tau: f64,
         map: &'a CalendarMap,
-        start: DateTime<Utc>,
+        start: UtcDateTime,
     },
 }
 
@@ -858,7 +858,7 @@ pub fn compute_ev(
     statuses: &HashMap<String, DeliverableStatus>,
     rules: &HashMap<String, EarningRule>,
     actuals: &HashMap<String, Actuals>,
-    as_of: DateTime<Utc>,
+    as_of: UtcDateTime,
     previous_snapshots: &[EvSummary],
 ) -> Result<EvReport, PlannerError> {
     let clock = match &baseline.calendar {
@@ -1071,7 +1071,7 @@ pub const MIN_MEASURABLE_PV_HOURS: f64 = 0.01;
 pub struct BaselineRequest {
     pub plan_id: PlanId,
     /// Baseline start; defaults to the planner clock's now.
-    pub start: Option<DateTime<Utc>>,
+    pub start: Option<UtcDateTime>,
     /// One working-time calendar, the shorthand for
     /// `calendar_input: BaselineCalendar::Single(..)`. Ignored when
     /// [`BaselineRequest::calendar_input`] is not `Inherit`.
@@ -1085,7 +1085,7 @@ pub struct BaselineRequest {
     /// Retroactive baseline start: the baseline's `start` is this instant
     /// instead of now and the baseline is marked `backfilled`. Must not be
     /// in the future or before the plan's creation time.
-    pub backfill_from: Option<DateTime<Utc>>,
+    pub backfill_from: Option<UtcDateTime>,
     /// Units per resource. Given (or inherited from a levelled previous
     /// baseline), the baseline freezes the levelled schedule.
     pub capacities: Option<BTreeMap<String, u32>>,
@@ -1114,12 +1114,12 @@ impl BaselineRequest {
         }
     }
 
-    pub fn with_start(mut self, start: DateTime<Utc>) -> Self {
+    pub fn with_start(mut self, start: UtcDateTime) -> Self {
         self.start = Some(start);
         self
     }
 
-    pub fn with_backfill_from(mut self, backfill_from: DateTime<Utc>) -> Self {
+    pub fn with_backfill_from(mut self, backfill_from: UtcDateTime) -> Self {
         self.backfill_from = Some(backfill_from);
         self
     }
@@ -1175,7 +1175,7 @@ impl BaselineRequest {
 pub struct BaselineOutcome {
     pub plan_id: String,
     pub baseline_number: u32,
-    pub start: DateTime<Utc>,
+    pub start: UtcDateTime,
     pub calendar: Option<CalendarSpec>,
     pub bac: f32,
     /// The frozen schedule's finish (the levelled makespan for a levelled
@@ -1231,7 +1231,7 @@ pub struct BaselineTaken {
     /// Number within the plan; `1` for the first baseline.
     pub baseline_number: u32,
     /// The baseline's PV start (the call time).
-    pub as_of: DateTime<Utc>,
+    pub as_of: UtcDateTime,
     /// Always [`FIRST_EXECUTION_REASON`].
     pub reason: String,
 }
@@ -1241,7 +1241,7 @@ pub struct BaselineTaken {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanBaseline {
     pub baseline_number: u32,
-    pub as_of: DateTime<Utc>,
+    pub as_of: UtcDateTime,
     /// Which schedule the baseline froze.
     #[serde(default)]
     pub schedule: ScheduleKind,
@@ -1266,7 +1266,7 @@ pub struct SnapshotRequest {
     /// EV and AC are always the progress recorded when the snapshot is
     /// taken, so a past `as_of` (over an hour back) marks it
     /// [`SnapshotSummary::backfilled`].
-    pub as_of: Option<DateTime<Utc>>,
+    pub as_of: Option<UtcDateTime>,
     pub format: SnapshotFormat,
 }
 
@@ -1279,7 +1279,7 @@ impl SnapshotRequest {
         }
     }
 
-    pub fn with_as_of(mut self, as_of: DateTime<Utc>) -> Self {
+    pub fn with_as_of(mut self, as_of: UtcDateTime) -> Self {
         self.as_of = Some(as_of);
         self
     }
@@ -1335,8 +1335,8 @@ pub fn trend_alerts(snapshots: &[EvSummary], baseline_number: u32) -> Vec<String
 /// raised when it was taken.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotSummary {
-    pub taken_at: DateTime<Utc>,
-    pub as_of: DateTime<Utc>,
+    pub taken_at: UtcDateTime,
+    pub as_of: UtcDateTime,
     pub baseline_number: u32,
     pub bac: f32,
     pub pv: f32,
@@ -1368,13 +1368,13 @@ pub struct SnapshotSummary {
 pub const BACKFILL_TOLERANCE_HOURS: i64 = 1;
 
 /// Whether a reading at `as_of`, taken at `taken_at`, is backfilled.
-pub fn is_backfilled(as_of: DateTime<Utc>, taken_at: DateTime<Utc>) -> bool {
-    as_of < taken_at - Duration::hours(BACKFILL_TOLERANCE_HOURS)
+pub fn is_backfilled(as_of: UtcDateTime, taken_at: UtcDateTime) -> bool {
+    as_of < taken_at - SignedDuration::from_hours(BACKFILL_TOLERANCE_HOURS)
 }
 
 impl SnapshotSummary {
     /// Summarise `report`, taken at `taken_at`.
-    pub fn from_report(report: &EvReport, taken_at: DateTime<Utc>) -> Self {
+    pub fn from_report(report: &EvReport, taken_at: UtcDateTime) -> Self {
         Self {
             taken_at,
             as_of: report.as_of,
@@ -1419,7 +1419,7 @@ pub fn render_snapshots_markdown(snapshots: &[SnapshotSummary]) -> String {
     for s in snapshots {
         out.push_str(&format!(
             "| {} | {:.2} | {:.2} | {:.2} | {} | {} | {} |\n",
-            s.as_of.format("%Y-%m-%dT%H:%MZ"),
+            s.as_of.to_minute_text(),
             s.pv,
             s.ev,
             s.ac,
@@ -1434,12 +1434,12 @@ pub fn render_snapshots_markdown(snapshots: &[SnapshotSummary]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Datelike, TimeZone, Timelike};
+    use crate::time::UtcDateTime;
 
     const EPS: f32 = 1e-3;
 
-    fn at(y: i32, m: u32, d: u32, h: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(y, m, d, h, 0, 0).unwrap()
+    fn at(y: i32, m: u32, d: u32, h: u32) -> UtcDateTime {
+        UtcDateTime::from_ymd_hms(y, m, d, h, 0, 0).unwrap()
     }
 
     fn near(a: f32, b: f32) -> bool {
@@ -1512,7 +1512,7 @@ mod tests {
         actuals: &HashMap<String, Actuals>,
         hours: i64,
     ) -> EvReport {
-        let as_of = b.start + Duration::hours(hours);
+        let as_of = b.start + SignedDuration::from_hours(hours);
         compute_ev(b, g, st, rules, actuals, as_of, &[]).unwrap()
     }
 
@@ -1576,7 +1576,7 @@ mod tests {
         // Monday 03:00 to 05:30 is 2.5 working hours.
         let c = Calendar::default();
         let start = at(2026, 1, 5, 3);
-        let h = elapsed_hours(start, start + Duration::minutes(150), Some(&c)).unwrap();
+        let h = elapsed_hours(start, start + SignedDuration::from_mins(150), Some(&c)).unwrap();
         assert!(near(h, 2.5));
     }
 
@@ -2217,7 +2217,7 @@ mod tests {
     fn alerts_with(prev: &[EvSummary]) -> Vec<String> {
         let b = baseline(vec![row("a", 0.0, 10.0, 100.0)]);
         let g = graph(vec![deliverable("a", 100.0, &[])]);
-        let as_of = b.start + Duration::hours(5);
+        let as_of = b.start + SignedDuration::from_hours(5);
         compute_ev(
             &b,
             &g,
@@ -2525,8 +2525,8 @@ mod tests {
         let names = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
         let mut mismatches = Vec::new();
         for case in 0..60 {
-            let start = at(2026, 1, 3, 0) + Duration::minutes(next(60 * 24 * 14) as i64);
-            let span = Duration::minutes(next(60 * 24 * 40) as i64 + 1);
+            let start = at(2026, 1, 3, 0) + SignedDuration::from_mins(next(60 * 24 * 14) as i64);
+            let span = SignedDuration::from_mins(next(60 * 24 * 40) as i64 + 1);
             let off = next(2881) as i32 - 1440;
             let n_days = 1 + next(7) as usize;
             let first = next(7) as usize;
@@ -2546,13 +2546,13 @@ mod tests {
             let mut m = start;
             let end = start + span;
             while m < end {
-                let local = m + Duration::minutes(i64::from(off));
-                let name = names[local.weekday().num_days_from_monday() as usize];
-                let mins = i64::from(local.hour()) * 60 + i64::from(local.minute());
+                let local = m + SignedDuration::from_mins(i64::from(off));
+                let name = names[local.days_from_monday() as usize];
+                let mins = i64::from(local.civil().hour()) * 60 + i64::from(local.civil().minute());
                 if workdays.iter().any(|w| w == name) && mins < window {
                     naive += 1;
                 }
-                m += Duration::minutes(1);
+                m += SignedDuration::from_mins(1);
             }
             let want = naive as f32 / 60.0;
             if (got - want).abs() > 1e-2 {
@@ -2596,7 +2596,7 @@ mod tests {
                 ..Actuals::default()
             },
         )]);
-        let as_of = b.start + Duration::hours(5);
+        let as_of = b.start + SignedDuration::from_hours(5);
         let e = compute_ev(
             &b,
             &g,
@@ -2668,13 +2668,17 @@ mod tests {
     #[test]
     fn snapshot_more_than_an_hour_behind_its_taken_at_is_backfilled() {
         let r = textbook();
-        assert!(SnapshotSummary::from_report(&r, r.as_of + Duration::minutes(61)).backfilled);
+        assert!(
+            SnapshotSummary::from_report(&r, r.as_of + SignedDuration::from_mins(61)).backfilled
+        );
     }
 
     #[test]
     fn snapshot_within_an_hour_of_its_taken_at_is_not_backfilled() {
         let r = textbook();
-        assert!(!SnapshotSummary::from_report(&r, r.as_of + Duration::minutes(60)).backfilled);
+        assert!(
+            !SnapshotSummary::from_report(&r, r.as_of + SignedDuration::from_mins(60)).backfilled
+        );
     }
 
     #[test]

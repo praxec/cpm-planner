@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 
+use crate::time::UtcDateTime;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 
 use crate::compare::Comparison;
 use crate::earned_value::{
@@ -276,7 +276,7 @@ pub trait Planner: Send + Sync {
     async fn ev(
         &self,
         plan_id: &PlanId,
-        as_of: Option<DateTime<Utc>>,
+        as_of: Option<UtcDateTime>,
     ) -> Result<EvReport, PlannerError>;
 
     /// Compute the earned-value report (as [`Planner::ev`]) and append it as

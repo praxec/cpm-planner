@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
 use cpm_planner::BasicCpmPlanner;
 use cpm_planner::audit::MemoryAuditSink;
 use cpm_planner::earned_value::BaselineRequest;
@@ -22,16 +21,17 @@ use cpm_planner::plan::{
     PlanGraph, PlanId, PlanRef, PlannerError, Prerequisite, SyncRequest,
 };
 use cpm_planner::ports::Planner;
+use cpm_planner::time::{SignedDuration, UtcDateTime};
 use serde_json::json;
 
 const PROJECT: &str = "proj";
 
-fn t0() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 3, 2, 9, 0, 0).unwrap()
+fn t0() -> UtcDateTime {
+    UtcDateTime::from_ymd_hms(2026, 3, 2, 9, 0, 0).unwrap()
 }
 
-fn as_of() -> DateTime<Utc> {
-    t0() + chrono::Duration::hours(2)
+fn as_of() -> UtcDateTime {
+    t0() + SignedDuration::from_hours(2)
 }
 
 fn planner() -> BasicCpmPlanner {
@@ -577,7 +577,7 @@ async fn lease_past_its_ttl_at_as_of_is_expired() {
     let planner = planner();
     let plan_id = synced(&planner).await;
     lease(&planner, &plan_id, "docs").await;
-    let late = t0() + chrono::Duration::hours(5);
+    let late = t0() + SignedDuration::from_hours(5);
     let o = overview(
         &planner,
         OverviewRequest::new(by_id(&plan_id)).with_as_of(late),

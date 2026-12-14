@@ -1,7 +1,6 @@
 //! Per-resource working calendars on the levelled schedule, `plan.simulate`
 //! and Monte Carlo (`docs/calendars.md`, sections 2 and 3).
 
-use chrono::{DateTime, Utc};
 use cpm_planner::calendar::{CalendarArgError, CalendarSpec, ScheduleCalendar};
 use cpm_planner::monte_carlo::{MonteCarloRequest, monte_carlo, monte_carlo_on_calendar};
 use cpm_planner::plan::{PlanGraph, PlannerError};
@@ -9,6 +8,7 @@ use cpm_planner::resource_schedule::{
     ResourceSchedule, ScheduleRequest, WaitKind, resource_schedule, resource_schedule_on_calendar,
 };
 use cpm_planner::simulate::{SimulateRequest, simulate, simulate_on_calendar};
+use cpm_planner::time::{SignedDuration, UtcDateTime};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -29,7 +29,7 @@ fn owner_calendar() -> Value {
     worked_map()["owner"].clone()
 }
 
-fn at(s: &str) -> DateTime<Utc> {
+fn at(s: &str) -> UtcDateTime {
     s.parse().expect("rfc3339")
 }
 
@@ -97,7 +97,7 @@ fn row<'a>(s: &'a ResourceSchedule, id: &str) -> &'a cpm_planner::resource_sched
 
 fn instants(s: &ResourceSchedule, id: &str) -> (String, String) {
     let r = row(s, id);
-    let fmt = |t: Option<DateTime<Utc>>| t.expect("instant").to_rfc3339();
+    let fmt = |t: Option<UtcDateTime>| t.expect("instant").to_rfc3339();
     (fmt(r.start_at), fmt(r.finish_at))
 }
 
@@ -453,8 +453,9 @@ fn paused_task_still_finishes_monday_afternoon() {
         (row(&paused_over_the_weekend(), "step")
             .finish_at
             .expect("finish")
-            + chrono::Duration::seconds(30))
-        .format("%a %H:%M")
+            + SignedDuration::from_secs(30))
+        .civil()
+        .strftime("%a %H:%M")
         .to_string(),
         "Mon 14:03"
     );
