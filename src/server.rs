@@ -44,6 +44,7 @@
 //! | `plan.overview`          | [`crate::overview::overview`] |
 //! | `plan.explain`           | [`crate::explain::explain`]   |
 //! | `plan.optimize`          | [`crate::optimize::optimize`] |
+//! | `plan.refresh_evidence`  | [`Planner::refresh_evidence`] |
 //!
 //! # Plan review
 //!
@@ -68,7 +69,7 @@
 //! `INVALID_CAPACITIES:`, `VARIANT_NOT_SELECTED:`, `ARCHIVE_REFUSED:`,
 //! `INVALID_PATH:`, `INVALID_ACTUALS:`, `INVALID_VALUE:`, `INVALID_EVIDENCE:`,
 //! `EVIDENCE_SCOPE_MISMATCH:`, `EVIDENCE_REQUIRED:`, `EVIDENCE_STALE:`,
-//! `NOT_BASELINED:`, `BACKEND_ERROR:`) are
+//! `EVIDENCE_CONFLICT:`, `NOT_BASELINED:`, `BACKEND_ERROR:`) are
 //! stable machine-parseable signals — see `core::plan` for the contract.
 //! Malformed arguments yield `invalid_params` with the serde error.
 //!
@@ -155,6 +156,7 @@ pub const TOOL_REVIEW: &str = "plan.review";
 pub const TOOL_OVERVIEW: &str = "plan.overview";
 pub const TOOL_EXPLAIN: &str = "plan.explain";
 pub const TOOL_OPTIMIZE: &str = "plan.optimize";
+pub const TOOL_REFRESH_EVIDENCE: &str = "plan.refresh_evidence";
 
 /// Most `plan.review` calls running at once; further calls wait for a slot.
 /// Each review is one billed OpenRouter request plus up to 65 simulates.
@@ -190,6 +192,7 @@ pub const PLAN_TOOL_NAMES: &[&str] = &[
     TOOL_OVERVIEW,
     TOOL_EXPLAIN,
     TOOL_OPTIMIZE,
+    TOOL_REFRESH_EVIDENCE,
 ];
 
 // ---------------------------------------------------------------------------
@@ -316,6 +319,28 @@ struct MarkStatusArgs {
     actual_effort_hours: Option<f64>,
     #[serde(default)]
     evidence: Option<EvidenceArg>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RefreshEvidenceArgs {
+    #[serde(default)]
+    plan_id: Option<String>,
+    #[serde(default)]
+    plan: Option<String>,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(alias = "id")]
+    deliverable_id: String,
+    caller_id: String,
+    action: crate::plan::RefreshAction,
+    #[serde(default)]
+    evidence: Option<EvidenceArg>,
+    reason: String,
+    #[serde(default)]
+    expected_latest: Option<String>,
 }
 
 /// The `evidence` argument of `plan.mark_status` and `plan.accept`: a note
@@ -759,6 +784,14 @@ impl OkResponse {
     }
 }
 
+/// `plan.accept`'s response: `ok` plus what the accept did.
+#[derive(Debug, Serialize)]
+struct AcceptResponse {
+    ok: bool,
+    #[serde(flatten)]
+    outcome: crate::plan::AcceptOutcome,
+}
+
 #[derive(Debug, Serialize)]
 struct ExportResponse {
     path: String,
@@ -965,7 +998,7 @@ fn evidence_schema(description: &str) -> Value {
             { "type": "string", "maxLength": 2048 },
             {
                 "type": "object",
-                "description": "Evidence record, schema_version 1: {schema_version: 1, scope: focused|gate|manual_approval|external_signoff|merge|publish|activation, summary (1..2048 chars), ref?, party? (external_signoff only), identity? {schema_version: 1, tree, dependency_lock, toolchain, test_contract, environment}}. Malformed: INVALID_EVIDENCE.",
+                "description": "Evidence record, schema_version 1: {schema_version: 1, scope: focused|gate|manual_approval|external_signoff|merge|publish|activation, summary (1..2048 chars), ref?, party? (external_signoff only), identity? {schema_version: 1, tree, dependency_lock, toolchain, test_contract, environment}}. Required identity fields: focused and gate all five; merge and publish tree; activation tree and environment; manual_approval and external_signoff none. A gate (metadata.kind gate, default scope gate) closes only with this record, never a string, e.g. {\"schema_version\":1,\"scope\":\"gate\",\"summary\":\"nextest all-targets: 812 passed\",\"ref\":\"https://ci.example/runs/4411\",\"identity\":{\"schema_version\":1,\"tree\":\"git-tree:4b825dc6\",\"dependency_lock\":\"sha256:9f2c0e1a\",\"toolchain\":\"rustc 1.89.0\",\"test_contract\":\"nextest:all-targets@v1\",\"environment\":\"linux-x86_64\"}}; with metadata.candidate the identity must equal the candidate's newest recorded identity. Malformed: INVALID_EVIDENCE.",
                 "properties": {
                     "schema_version": { "type": "integer", "enum": [1] },
                     "scope": { "type": "string", "enum": ["focused", "gate", "manual_approval", "external_signoff", "merge", "publish", "activation"] },
@@ -1146,7 +1179,10 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                  Complete, Ready or InProgress requires all prerequisites \
                  complete (PREREQUISITES_INCOMPLETE) and is audited; other \
                  lockless marks are audited too, and an already-complete deliverable \
-                 cannot be changed (LOCK_NOT_HELD). A lockless in_progress persists \
+                 cannot be changed (LOCK_NOT_HELD; use plan.refresh_evidence for its \
+                 evidence). LOCK_NOT_HELD names the lease state (no_lease, \
+                 held_by_other with holder and expiry, expired) and the next call. \
+                 A lockless in_progress persists \
                  across restarts and is not leasable; hand it back with a lockless \
                  ready (or other status) mark. plan.force_release does not affect it. \
                  Optional earned-value progress: \
@@ -1181,7 +1217,7 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                         "maximum": 1000000,
                         "description": "Total effort spent so far, in hours; replaces the stored value and takes precedence over leased hours for actual cost."
                     },
-                    "evidence": evidence_schema("One evidence entry, appended to the deliverable's evidence list (at most 100 entries): a note (<= 2048 chars) or an evidence record object. A record whose scope may not close the deliverable is EVIDENCE_SCOPE_MISMATCH; closing a deliverable with a declared metadata.evidence_scope needs a matching record (EVIDENCE_REQUIRED); a gate's record must match its candidate (EVIDENCE_STALE).")
+                    "evidence": evidence_schema("One evidence entry, appended to the deliverable's evidence list (at most 100 entries): a note (<= 2048 chars) or an evidence record object. A record whose scope may not close the deliverable is EVIDENCE_SCOPE_MISMATCH; closing a deliverable with a declared metadata.evidence_scope, or a gate whose candidate holds an identity, needs a matching record (EVIDENCE_REQUIRED, which names the scope, the identity fields and an example); a gate's record must match its candidate (EVIDENCE_STALE). A Complete deliverable's evidence is replaced or withdrawn with plan.refresh_evidence.")
                 })),
                 "required": ["deliverable_id", "caller_id", "status"]
             })),
@@ -1242,7 +1278,11 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                  holding its lease. Requires all prerequisites Complete and \
                  evidence (a note or an evidence record object; records are checked \
                  as on plan.mark_status); audited. A live lease held by someone else is refused \
-                 (LOCK_HELD) unless override_lock is true. \
+                 (LOCK_HELD) unless override_lock is true. Returns ok with changed, \
+                 evidence_recorded, status, previous_identity, latest_identity, \
+                 supplied_identity and next_action (an accept of an already Complete \
+                 deliverable is a no-op that names plan.refresh_evidence when its \
+                 evidence differs). \
                  Select the plan by plan_id, plan line name, or active: true.",
             ),
             schema_object(json!({
@@ -1250,7 +1290,7 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                 "properties": with_plan_selector(json!({
                     "deliverable_id": { "type": "string" },
                     "accepted_by":    { "type": "string" },
-                    "evidence":       evidence_schema("Acceptance evidence: a note or an evidence record object (for example scope manual_approval, or gate for a gate deliverable), appended to the deliverable's evidence list and the audit event."),
+                    "evidence":       evidence_schema("Acceptance evidence: a note or an evidence record object (scope manual_approval for an approval; scope gate with all five identity fields for a gate deliverable, which a note never closes), appended to the deliverable's evidence list and the audit event. Accepting a deliverable already Complete stores nothing: the response says changed: false, evidence_recorded: false and, when the evidence differs, next_action names plan.refresh_evidence."),
                     "override_lock": {
                         "type": "boolean",
                         "description": "Take over a live lease held by another caller."
@@ -1777,6 +1817,40 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                 "additionalProperties": false
             })),
         ),
+        Tool::new(
+            Cow::Borrowed(TOOL_REFRESH_EVIDENCE),
+            Cow::Borrowed(
+                "Append-only evidence lifecycle of a Complete deliverable, without a \
+                 lease and without reopening it or changing its definition. \
+                 action refresh records re-verified evidence (a record, checked as a \
+                 closing record: scope, declared scope, a gate's candidate); action \
+                 invalidate withdraws the newest evidence, so gates naming the \
+                 deliverable as metadata.candidate refuse to close (EVIDENCE_STALE \
+                 on invalidated) until a refresh. Each stored entry carries via \
+                 refresh|invalidate, previous_identity and reason; history is never \
+                 rewritten. Retrying the same refresh (same identity as the newest) \
+                 or invalidation is a no-op with changed: false. expected_latest is a \
+                 compare-and-set on the newest identity digest (\"none\" for none); a \
+                 mismatch is EVIDENCE_CONFLICT naming the current one. A deliverable \
+                 that is not Complete is INVALID_VALUE. Returns changed, \
+                 evidence_recorded, previous_identity, latest_identity, status, \
+                 stale_consumers (gates verifying it whose evidence is not current \
+                 against the latest identity) and next_action. Audited. \
+                 Select the plan by plan_id, plan line name, or active: true.",
+            ),
+            schema_object(json!({
+                "type": "object",
+                "properties": with_plan_selector(json!({
+                    "deliverable_id": { "type": "string", "description": "The Complete deliverable (alias: id)." },
+                    "caller_id": { "type": "string" },
+                    "action": { "type": "string", "enum": ["refresh", "invalidate"] },
+                    "evidence": evidence_schema("The re-verified evidence record; required for refresh (a note is INVALID_EVIDENCE), refused for invalidate."),
+                    "reason": { "type": "string", "minLength": 1, "maxLength": 2048, "description": "Why the evidence changed or was withdrawn; stored with the entry." },
+                    "expected_latest": { "type": "string", "description": "Compare-and-set: the newest evidence identity digest you last saw (previous_identity/latest_identity of an earlier response), or \"none\"." }
+                })),
+                "required": ["deliverable_id", "caller_id", "action", "reason"]
+            })),
+        ),
     ]
 }
 
@@ -1850,7 +1924,7 @@ impl ReviewJudge {
     }
 }
 
-/// MCP server façade exposing a [`BasicCpmPlanner`] over twenty-eight tools.
+/// MCP server façade exposing a [`BasicCpmPlanner`] over twenty-nine tools.
 #[derive(Clone)]
 pub struct PlanServer {
     planner: Arc<BasicCpmPlanner>,
@@ -2181,6 +2255,7 @@ impl PlanServer {
             TOOL_OVERVIEW => self.handle_overview(args).await,
             TOOL_EXPLAIN => self.handle_explain(args).await,
             TOOL_OPTIMIZE => self.handle_optimize(args).await,
+            TOOL_REFRESH_EVIDENCE => self.handle_refresh_evidence(args).await,
             other => Err(McpError::invalid_params(
                 format!(
                     "Unknown tool '{other}'. Available: {}.",
@@ -2371,14 +2446,40 @@ impl PlanServer {
         let plan_id = self
             .resolve_plan_selector(parsed.plan_id, parsed.plan, parsed.active, parsed.project)
             .await?;
-        self.planner
-            .accept(
+        let outcome = self
+            .planner
+            .accept_with_outcome(
                 AcceptRequest::new(plan_id, parsed.deliverable_id, parsed.accepted_by, evidence)
                     .override_lock(parsed.override_lock),
             )
             .await
             .map_err(planner_error_to_mcp)?;
-        to_value(&OkResponse::new())
+        to_value(&AcceptResponse { ok: true, outcome })
+    }
+
+    async fn handle_refresh_evidence(&self, args: Value) -> Result<Value, McpError> {
+        let parsed: RefreshEvidenceArgs = parse_args(args)?;
+        let evidence = parsed
+            .evidence
+            .map(EvidenceArg::into_evidence)
+            .transpose()?;
+        let plan_id = self
+            .resolve_plan_selector(parsed.plan_id, parsed.plan, parsed.active, parsed.project)
+            .await?;
+        let outcome = self
+            .planner
+            .refresh_evidence(crate::plan::RefreshEvidenceRequest {
+                plan_id,
+                deliverable_id: parsed.deliverable_id,
+                caller_id: CallerId(parsed.caller_id),
+                action: parsed.action,
+                evidence,
+                reason: parsed.reason,
+                expected_latest: parsed.expected_latest,
+            })
+            .await
+            .map_err(planner_error_to_mcp)?;
+        to_value(&outcome)
     }
 
     async fn handle_force_release(&self, args: Value) -> Result<Value, McpError> {
@@ -3122,7 +3223,7 @@ impl ServerHandler for PlanServer {
             Implementation::new(self.server_name.clone(), self.server_version.clone());
         server_info.title = Some("cpm-planner".to_string());
         server_info.description = Some(
-            "MCP server exposing the open-source Praxec CPM planner via twenty-eight tools."
+            "MCP server exposing the open-source Praxec CPM planner via twenty-nine tools."
                 .to_string(),
         );
 
@@ -3224,10 +3325,10 @@ fn planner_error_to_mcp(err: PlannerError) -> McpError {
 fn instructions() -> &'static str {
     r#"This is the cpm-planner MCP server — the open-source CPM planner.
 
-Tools (twenty-eight total, all in the `plan` namespace):
+Tools (twenty-nine total, all in the `plan` namespace):
   Selectors (plan.status, plan.get, plan.ev, plan.snapshot, plan.baseline,
   plan.overview, plan.explain, plan.acquire_cohort, plan.heartbeat,
-  plan.mark_status, plan.accept and
+  plan.mark_status, plan.accept, plan.refresh_evidence and
   plan.force_release): pass exactly one of plan_id, plan (a plan line name,
   resolved to its selected variant) or active: true (the project's single line
   that is unarchived and whose selected variant is unarchived and not complete).
@@ -3276,6 +3377,7 @@ Tools (twenty-eight total, all in the `plan` namespace):
   plan.review          — optional AI review (read-only; graph, plan_id or path; optional capacities/resource_key/project_buffer_pct, max_questions 1..64, default 64, and scope full or critical_path): lint always runs and lint errors return status invalid_graph with no judge call; otherwise ONE batched call to Jev (TypeSafe's calibrated-judgment model, via OpenRouter) scores likely false dependencies, missing dependencies, split and interface-split candidates, crash options, wave merges and merge candidates. Probabilities are advisory, not facts. proposals are plan.fork edit lists, each verified by simulate (lints clean, shortens the makespan) and ranked by hours_saved / max(cost, 1). CPM_REVIEW_PROVIDER=command delegates the judgment to the CPM_REVIEW_COMMAND adapter, with no fallback. Without an OpenRouter key, or with an unusable LLM setting, status is review_unavailable with a reason, plus lint; a provider failure is review_unavailable with "<class>: <message>". Every review reports provider (direct, command or disabled), also when no judge was asked. The plan graph is sent to OpenRouter
   plan.overview        — read-only, deterministic one-call snapshot at as_of (default now) joining plan.status, plan.get and plan.ev with each deliverable's evidence status: counts, EV headline, critical path with remaining hours, milestones, ready work (action acquire/accept/operator, file_conflicts), blocked work (class and root blockers), leases, attention and stale evidence; detail brief|full, limit 1..1000, filter {owner, milestone}, evidence_target (an identity, INVALID_EVIDENCE when malformed), format json (default) or markdown ({format, markdown})
   plan.explain         — read-only, deterministic: for deliverable_id, why it is not moving (state, blocker class, root blockers, driving chain) and what completing it unlocks (unlocks, milestones fed with slack, critical_path_impact); always next_work in classes ready_critical, ready_slack, blocked_dependency, blocked_manual, blocked_external, blocked_gate, file_conflicting; as_of, limit 1..1000 (default 10), format json or markdown
+  plan.refresh_evidence — append-only evidence lifecycle of a Complete deliverable (no lease, no reopen, no definition change): action refresh records re-verified evidence (a record, checked like a closing record), action invalidate withdraws the newest so gates naming it as metadata.candidate refuse to close until a refresh; the same refresh or invalidation again is a no-op (changed: false); expected_latest is a compare-and-set on the newest identity digest ("none" for none, else EVIDENCE_CONFLICT); returns changed, evidence_recorded, previous_identity, latest_identity, status, stale_consumers and next_action
   plan.optimize        — offline, deterministic optimization (graph, plan_id or path; optional capacities/resource_key/project_buffer_pct and max_proposals, default 32): proposes plan.fork edit lists (merge, false_dependency, parallel_cohort, gate_consolidation, gate_bypass), each checked by lint, schedule and simulate, preserving acceptance criteria, gates, milestones, approvals, contracts and owned files, never lengthening the makespan or adding effort, ranked by score, with rejected candidates and their reasons; no model or network call; INVALID_GRAPH when the graph does not simulate
   plan.submit with a `name` (optional `project`/`variant`, variant defaults to "main") registers a named variant instead of an unnamed plan
   plan.lint, plan.simulate, plan.optimize and plan.review take exactly one of an inline graph, a stored plan_id, or a plan-file path; plan.schedule takes graph or plan_id; plan.schedule and plan.simulate reject what plan.submit rejects, and plan.lint reports it as findings
@@ -3317,7 +3419,7 @@ AMBIGUOUS_ACTIVE_PLAN, DELIVERABLE_NOT_FOUND, LAPSE_LIMIT,
 PREREQUISITES_INCOMPLETE, INVALID_GRAPH,
 INVALID_CAPACITIES, VARIANT_NOT_SELECTED, ARCHIVE_REFUSED, INVALID_PATH,
 INVALID_ACTUALS, INVALID_VALUE, INVALID_EVIDENCE, EVIDENCE_SCOPE_MISMATCH,
-EVIDENCE_REQUIRED, EVIDENCE_STALE, BASELINE_REQUIRED, NOT_BASELINED,
+EVIDENCE_REQUIRED, EVIDENCE_STALE, EVIDENCE_CONFLICT, BASELINE_REQUIRED, NOT_BASELINED,
 BACKEND_ERROR. AFFINITY_HOLD is an acquire_cohort blocked code, not an error.
 
 DeliverableStatus is internally tagged on `status`:
