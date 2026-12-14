@@ -847,6 +847,8 @@ impl Compiler<'_> {
                     id: prereq,
                     kind: None,
                     lag_hours: None,
+                    relation: None,
+                    artifact_ref: None,
                 })
                 .collect(),
             estimated_effort_hours: elapsed.then_some(0.0),

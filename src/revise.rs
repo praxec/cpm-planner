@@ -454,6 +454,8 @@ mod tests {
             consumes: None,
             kind: Some(PrerequisiteKind::Interface),
             lag_hours: None,
+            relation: None,
+            artifact_ref: None,
         });
         d
     }

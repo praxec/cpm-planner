@@ -452,12 +452,21 @@ pub(crate) fn canonical_deliverable(d: &Deliverable) -> serde_json::Value {
         .prerequisites
         .iter()
         .map(|p| {
-            json!({
+            let mut edge = json!({
                 "id": p.id(),
                 "consumes": p.consumes(),
                 "kind": p.kind(),
                 "lag_hours": p.lag_hours() + 0.0,
-            })
+            });
+            // Added keys only when set, so plans that never use them keep
+            // their existing hashes (no spurious definition drift).
+            if p.relation() != cpm_planner_core::plan::Relation::Fs {
+                edge["type"] = json!(p.relation());
+            }
+            if let Some(r) = p.artifact_ref() {
+                edge["artifact_ref"] = json!(r);
+            }
+            edge
         })
         .collect();
     // Full-key order (serialised form) so duplicate-id edges hash
@@ -466,7 +475,13 @@ pub(crate) fn canonical_deliverable(d: &Deliverable) -> serde_json::Value {
     let mut files: Vec<serde_json::Value> = d
         .owned_files
         .iter()
-        .map(|f| json!({ "path": f.path().to_string_lossy(), "mode": f.mode() }))
+        .map(|f| {
+            let mut claim = json!({ "path": f.path().to_string_lossy(), "mode": f.mode() });
+            if let Some(region) = f.region() {
+                claim["region"] = json!(region);
+            }
+            claim
+        })
         .collect();
     files.sort_by_cached_key(ToString::to_string);
     let mut canonical = json!({

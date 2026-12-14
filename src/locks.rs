@@ -392,6 +392,7 @@ mod tests {
         let files = vec![OwnedFile::Claim {
             path: PathBuf::from("R.md"),
             mode: Some(FileMode::Append),
+            region: None,
         }];
         let mut claims = HashMap::new();
         add_file_claims(&mut claims, "a", &files);

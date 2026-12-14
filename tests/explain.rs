@@ -409,6 +409,8 @@ async fn milestone_slack_counts_edge_lag() {
         consumes: None,
         kind: None,
         lag_hours: Some(2.0),
+        relation: None,
+        artifact_ref: None,
     };
     let plan_id = planner.submit_plan(g).await.unwrap();
     let snap = snapshot(&planner, &plan_id).await;

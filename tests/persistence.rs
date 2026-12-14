@@ -957,6 +957,7 @@ async fn append_holders_survive_reopen() {
         d.owned_files = vec![cpm_planner::plan::OwnedFile::Claim {
             path: PathBuf::from("REGISTRY.md"),
             mode: Some(cpm_planner::plan::FileMode::Append),
+            region: None,
         }];
         d
     };

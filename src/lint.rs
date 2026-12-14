@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::affinity::{MAX_THREAD_CHARS, THREAD_KEY, thread_of};
 use crate::graph::{prerequisite_ids, reachability};
 use crate::plan::{
-    Deliverable, FINISH_ID, FileMode, MAX_DELIVERABLES, PlanGraph, PrerequisiteKind, START_ID,
+    Deliverable, FINISH_ID, MAX_DELIVERABLES, PlanGraph, PrerequisiteKind, START_ID,
 };
 use crate::waves::{self, WaveReport};
 
@@ -613,7 +613,8 @@ pub fn lint(graph: &PlanGraph) -> LintReport {
     // Shared files: same rule as submit. Reachability is only computed when
     // a shared path actually needs an ordering check.
     let mut reach: Option<HashMap<String, HashSet<String>>> = None;
-    let mut claimants: HashMap<&std::path::Path, Vec<(&str, FileMode)>> = HashMap::new();
+    let mut claimants: HashMap<&std::path::Path, Vec<(&str, &crate::plan::OwnedFile)>> =
+        HashMap::new();
     let mut path_order: Vec<&std::path::Path> = Vec::new();
     for d in &graph.deliverables {
         for f in &d.owned_files {
@@ -623,14 +624,14 @@ pub fn lint(graph: &PlanGraph) -> LintReport {
                     path_order.push(f.path());
                     Vec::new()
                 })
-                .push((d.id.as_str(), f.mode()));
+                .push((d.id.as_str(), f));
         }
     }
     for path in path_order {
         let list = &claimants[path];
-        for (i, &(x, xm)) in list.iter().enumerate() {
-            for &(y, ym) in &list[i + 1..] {
-                if x == y || (xm == FileMode::Append && ym == FileMode::Append) {
+        for (i, &(x, xf)) in list.iter().enumerate() {
+            for &(y, yf) in &list[i + 1..] {
+                if x == y || xf.co_claimable(yf) {
                     continue;
                 }
                 let reach = reach.get_or_insert_with(|| reachability(graph));

@@ -109,16 +109,38 @@ pub fn value_problems(graph: &crate::plan::PlanGraph) -> Vec<ValueProblem> {
             }
         }
         for p in &d.prerequisites {
+            // Lag may be negative (a lead, #160), bounded by MAX_HOURS either way.
             let lag = p.lag_hours();
-            if !hours_ok(lag) {
+            if !(lag.is_finite() && lag.abs() <= crate::plan::MAX_HOURS) {
                 out.push(ValueProblem {
-                    message: range_message(
-                        &format!("prerequisite '{}' of deliverable '{}'", p.id(), d.id),
-                        "lag_hours",
-                        lag,
+                    message: format!(
+                        "prerequisite '{}' of deliverable '{}' has invalid lag_hours {lag}; must be a finite number between -{max} and {max} (negative is a lead)",
+                        p.id(),
+                        d.id,
+                        max = crate::plan::MAX_HOURS
                     ),
                     ids: vec![d.id.clone(), p.id().to_string()],
                 });
+            }
+        }
+        for f in &d.owned_files {
+            if let Some(region) = f.region() {
+                let bad = if f.mode() != crate::plan::FileMode::Append {
+                    Some("a region needs mode \"append\"")
+                } else if region.trim().is_empty() || region.chars().count() > 256 {
+                    Some("a region must be 1 to 256 non-blank characters")
+                } else {
+                    None
+                };
+                if let Some(why) = bad {
+                    out.push(ValueProblem {
+                        message: format!(
+                            "{subject} claims '{}' with an invalid region: {why}",
+                            f.path().display()
+                        ),
+                        ids: vec![d.id.clone()],
+                    });
+                }
             }
         }
     }

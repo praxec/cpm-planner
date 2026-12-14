@@ -349,3 +349,37 @@ fn final_validation_error_names_the_applied_edit_count() {
         invalid_reason(result.expect_err("cycle rejected")).starts_with("after applying 2 edits: ")
     );
 }
+
+#[test]
+fn set_edge_sets_relationship_and_lead() {
+    let out = apply_edits(
+        &graph(),
+        &[GraphEdit::SetEdge {
+            from: "a".into(),
+            to: "b".into(),
+            relation: Some(cpm_planner::plan::Relation::Ss),
+            lag_hours: Some(-0.5),
+        }],
+    )
+    .expect("valid edit");
+    let edge = &find(&out, "b").prerequisites[0];
+    assert_eq!(
+        (edge.relation(), edge.lag_hours()),
+        (cpm_planner::plan::Relation::Ss, -0.5)
+    );
+}
+
+#[test]
+fn set_edge_deserializes_type_on_the_wire() {
+    let edit: GraphEdit = serde_json::from_value(
+        json!({"op": "set_edge", "from": "a", "to": "b", "type": "ff", "lag_hours": 1.0}),
+    )
+    .expect("wire form");
+    assert!(matches!(
+        edit,
+        GraphEdit::SetEdge {
+            relation: Some(cpm_planner::plan::Relation::Ff),
+            ..
+        }
+    ));
+}

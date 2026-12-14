@@ -39,6 +39,7 @@ fn appending(id: &str, path: &str) -> Deliverable {
     d.owned_files = vec![cpm_planner::plan::OwnedFile::Claim {
         path: PathBuf::from(path),
         mode: Some(cpm_planner::plan::FileMode::Append),
+        region: None,
     }];
     d
 }

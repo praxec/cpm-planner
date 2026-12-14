@@ -310,7 +310,9 @@ pub fn validate_edits(
 
 fn edit_ids(edit: &GraphEdit) -> Vec<String> {
     match edit {
-        GraphEdit::RemoveEdge { from, to } | GraphEdit::AddEdge { from, to, .. } => {
+        GraphEdit::RemoveEdge { from, to }
+        | GraphEdit::AddEdge { from, to, .. }
+        | GraphEdit::SetEdge { from, to, .. } => {
             vec![from.clone(), to.clone()]
         }
         GraphEdit::SetEffort { id, .. }
@@ -426,10 +428,7 @@ fn exclusive_overlap(a: &Deliverable, b: &Deliverable) -> Option<String> {
     a.owned_files.iter().find_map(|fa| {
         b.owned_files
             .iter()
-            .find(|fb| {
-                fa.path() == fb.path()
-                    && !(fa.mode() == FileMode::Append && fb.mode() == FileMode::Append)
-            })
+            .find(|fb| fa.path() == fb.path() && !fa.co_claimable(fb))
             .map(|_| fa.path().display().to_string())
     })
 }
