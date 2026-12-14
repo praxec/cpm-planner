@@ -5,9 +5,8 @@ description: Use when planning work as artifact deliverables with dependencies, 
 
 # cpm-plan: author, lint, sync and level a plan
 
-Turn the user's goal into a tracked plan file, register it and check that its critical path
-and levelled schedule make sense. The full method (artifact rules, edge rules, examples) is
-in [the deliverable-cpm skill](../deliverable-cpm/SKILL.md); this skill is the short path.
+Turn the user's goal into a tracked plan file, register it and check its critical path and levelled
+schedule. The full method is in [the deliverable-cpm skill](../deliverable-cpm/SKILL.md).
 Summarises deliverable-cpm; if they ever disagree, the server's behaviour wins.
 
 Calling the tools: see [Calling the tools](../deliverable-cpm/SKILL.md#calling-the-tools)
@@ -22,8 +21,9 @@ Calling the tools: see [Calling the tools](../deliverable-cpm/SKILL.md#calling-t
 
 ## 1. Write the file
 
-The only definition is `.cpm-planner/plans/<name>/main.json`, relative to the project root
-(`CPM_PROJECT_ROOT`, else the nearest ancestor with `.cpm-planner/` or `.git`). No scratch copies.
+The only definition is `.cpm-planner/plans/<name>/main.json` under the project root
+(`CPM_PROJECT_ROOT`, else the nearest ancestor with `.cpm-planner/` or `.git`; an absolute path must
+resolve inside it). No scratch copies: lint a file outside the root by passing it inline as `graph`.
 - every deliverable is an inspectable artifact, named in `metadata.artifact`; turn activities
   ("review", "gate") into what they produce, and fold acceptance review into what it accepts;
 - `metadata.owner` is the executor class (`agent`, `worker`, `owner`, ...); `metadata.kind:
@@ -35,8 +35,8 @@ The only definition is `.cpm-planner/plans/<name>/main.json`, relative to the pr
 - an edge exists only when B consumes something A produces, and `consumes` names it: a path in A's
   `owned_files`, a type in A's contract, a released artifact or a decision record:
   `{"id": "A", "consumes": "orders-api.yaml: Order", "kind": "interface"}` (`interface` needs
-  `metadata.contract: true` on A). Prefer start-to-start or finish-to-finish plus a lag over
-  finish-to-start when that is the true relationship ([cpm-planner#160](https://github.com/praxec/cpm-planner/issues/160)).
+  `metadata.contract: true` on A). Add `"type": "ss"` (B starts once A has a usable draft) or `"ff"`
+  (B may not finish before A) with `lag_hours` (negative is a lead) when that is the true relationship.
   A branch base, "builds on X", a copied "depends on" row, a shared file (claim it `{path, mode:
   "append"}`) or a one-at-a-time tool (a capacity) is never an edge;
 - the graph is a DAG: iterate inside a deliverable, or unroll as `fix-wave-N` → `integration-wave-N+1`.
@@ -56,16 +56,19 @@ deliverable: an approval or sign-off is its own `manual` deliverable with `evide
 `manual_approval` (owners in the team) or `external_signoff` (a party outside it). A milestone that
 is also a gate follows the gate rules.
 
-Default shape, the **contracts-first batch**: design → frozen contracts (with contract tests,
+Default shape, the **contracts-first batch**: UX design → module design by volatility (a protected
+core, ACL modules at the edges) → contract review → frozen contracts (with contract tests,
 fixtures and every shared registry row) → parallel lanes into one integration branch, focused checks
 only → one seam check per seam → integration candidate (an order-free union) → remote build, test and
-repair gate → one PR → merge → deploy. Large modules get a child plan of the same shape; children
-never open PRs. Route design and contracts to the frontier model, critical work to the default
-model, and work to the worker pool only when its levelled float exceeds the pool's queue delay.
+repair gate → one PR → merge → deploy. A large module gets a child plan of the same shape, linked
+by a parent node with `metadata.child_plan: "<line>"`; children never open PRs. Route design and
+contracts to the frontier model, critical work to the default model, and work to the worker pool only
+when its levelled free float covers the added time plus the pool's queue delay.
 Default to **one wave**; add a boundary only for a concrete `metadata.boundary_reason` (a released
 artifact consumed later, a human decision that changes scope, an irreversible migration, a trust
 boundary). Worker limits go in `plan.schedule`. Template, fan-in rules and caravan smells:
 [contracts-first batch](../deliverable-cpm/SKILL.md#default-template-contracts-first-batch),
+[module and contract design](../deliverable-cpm/SKILL.md#design-modules-and-contracts-first),
 [fan-out and fan-in](../deliverable-cpm/SKILL.md#fan-out-and-fan-in),
 [contracts-first-batch.json](../deliverable-cpm/examples/contracts-first-batch.json).
 
@@ -74,10 +77,8 @@ boundary). Worker limits go in `plan.schedule`. Template, fan-in rules and carav
 `metadata.thread` (1-64 of letters, digits, `.`, `_`, `-`) groups steps one agent should do in
 order; leasing offers the next step to the agent that finished the last ([threads](../deliverable-cpm/SKILL.md#threads)).
 - Thread steps that share context (same files, contract or failing test), not everything one owner has.
-- Keep each step a whole artifact with its own acceptance criteria and owned files.
-- Keep threads short: 2 to 5 deliverables, a few hours to a day. Split longer chains at a hand-off.
-- A thread is one dependency chain; leave parallel work unthreaded or in other threads.
-- Name threads by the line of work (`evidence`, `lint`), never by the agent.
+- Each step is a whole artifact with its own acceptance and files; 2 to 5 steps, at most a day.
+- A thread is one dependency chain named by the line of work (`evidence`), never by the agent.
 
 ## 2. Vet, then lint until clean
 
@@ -116,6 +117,7 @@ and `diff`; keep the `plan_id`. Always sync a named line from its file. Then `pl
 - `critical_path` runs `__start__ → … → __finish__`, each consecutive pair an edge in the file;
   `critical_path_hours` is the longest chain you expect;
 - every acceptance point is under `milestones` with the path and `hours` you expect;
+- `near_critical` lists paths with little float to protect; rows carry free and interfering float;
 - `definition_drift` is `false` (`true`: sync again; `null`: no root, tracked file or readable file).
 
 A surprising critical path usually means a false or missing edge. Fix the file, lint, sync.
@@ -149,5 +151,4 @@ plan.schedule {"plan_id": "<plan_id>", "capacities": {"agent": 3, "owner": 1},
 - Planner refusals come back as JSON-RPC `-32603` internal errors; the message names the code.
 - Monte Carlo on point estimates has no spread, so P80 equals the deterministic makespan.
 - A false edge lengthens the critical path; a missing edge shows up later as rework.
-- Child plans are not expressible yet ([#154](https://github.com/praxec/cpm-planner/issues/154)):
-  give each its own line, name it on the parent's module node, and vet all lines before syncing.
+- Lint every line together with `plan.lint {"project": true}` before syncing any of them.
