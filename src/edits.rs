@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::plan::{Deliverable, Estimate, PlanGraph, PlannerError, Prerequisite};
+use crate::plan::{Deliverable, Estimate, PlanGraph, PlannerError, Prerequisite, Relation};
 use crate::planner::validate_graph;
 
 /// One structured mutation of a [`PlanGraph`].
@@ -28,6 +28,16 @@ pub enum GraphEdit {
         to: String,
         #[serde(default)]
         consumes: Option<String>,
+    },
+    /// Set an existing edge's precedence relationship and/or lag (#160).
+    /// `type` absent keeps the relationship; `lag_hours` absent keeps the lag.
+    SetEdge {
+        from: String,
+        to: String,
+        #[serde(rename = "type", default)]
+        relation: Option<Relation>,
+        #[serde(default)]
+        lag_hours: Option<f32>,
     },
     /// Set a deliverable's estimated effort in hours.
     SetEffort { id: String, hours: f32 },
@@ -117,6 +127,8 @@ fn apply_one(graph: &mut PlanGraph, index: usize, edit: &GraphEdit) -> Result<()
                     consumes: Some(consumes.clone()),
                     kind: None,
                     lag_hours: None,
+                    relation: None,
+                    artifact_ref: None,
                 },
                 None => Prerequisite::Id(from.clone()),
             };
@@ -127,6 +139,45 @@ fn apply_one(graph: &mut PlanGraph, index: usize, edit: &GraphEdit) -> Result<()
                 });
             }
             target.prerequisites.push(edge);
+        }
+        GraphEdit::SetEdge {
+            from,
+            to,
+            relation,
+            lag_hours,
+        } => {
+            if !contains_id(graph, to) {
+                return Err(unknown_id(index, to));
+            }
+            let target = find_mut(graph, to).expect("checked present above");
+            let Some(edge) = target.prerequisites.iter_mut().find(|p| p.id() == from) else {
+                return Err(PlannerError::InvalidGraph {
+                    reason: format!("edit {index}: no edge '{from}' -> '{to}'"),
+                });
+            };
+            if let Prerequisite::Id(id) = edge {
+                *edge = Prerequisite::Edge {
+                    id: id.clone(),
+                    consumes: None,
+                    kind: None,
+                    lag_hours: None,
+                    relation: None,
+                    artifact_ref: None,
+                };
+            }
+            if let Prerequisite::Edge {
+                relation: r,
+                lag_hours: l,
+                ..
+            } = edge
+            {
+                if let Some(rel) = relation {
+                    *r = (*rel != Relation::Fs).then_some(*rel);
+                }
+                if let Some(lag) = lag_hours {
+                    *l = Some(*lag);
+                }
+            }
         }
         GraphEdit::SetEffort { id, hours } => {
             let target = find_mut(graph, id).ok_or_else(|| unknown_id(index, id))?;

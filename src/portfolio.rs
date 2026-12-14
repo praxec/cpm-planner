@@ -25,7 +25,7 @@
 //! legacy) are always executable. Archived variants and lines stay readable
 //! but refuse sync and selection.
 
-use chrono::{DateTime, Utc};
+use crate::time::UtcDateTime;
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use std::collections::{HashMap, HashSet};
@@ -143,7 +143,7 @@ pub(crate) fn sync(
     tx: &Transaction<'_>,
     req: SyncRequest,
     graph_hash: &str,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
     build: impl FnOnce(PlanGraph) -> Result<(PlanId, PlanState), PlannerError>,
 ) -> Result<Synced, PlannerError> {
     let content_hash = req
@@ -197,7 +197,7 @@ fn create(
     tx: &Transaction<'_>,
     req: SyncRequest,
     content_hash: &str,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
     build: impl FnOnce(PlanGraph) -> Result<(PlanId, PlanState), PlannerError>,
 ) -> Result<Synced, PlannerError> {
     let (plan_id, mut state) = build(req.graph)?;
@@ -257,7 +257,7 @@ pub(crate) fn revise(
     content_hash: Option<&str>,
     source_path: Option<&str>,
     force: bool,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> Result<Revised, PlannerError> {
     let mut state = load_plan_state(tx, plan_id)?.ok_or_else(|| PlannerError::PlanNotFound {
         plan_id: plan_id.0.clone(),
@@ -371,7 +371,7 @@ fn record_scope_change(
     plan_id: &PlanId,
     old: &PlanState,
     diff: &RevisionDiff,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> Result<(), PlannerError> {
     crate::ev_store::reopen_readded(tx, plan_id, &diff.added, now)?;
     if diff.removed.is_empty() {
@@ -419,7 +419,7 @@ pub(crate) fn sync_new(
     tx: &Transaction<'_>,
     req: SyncRequest,
     graph_hash: &str,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
     build: impl FnOnce(PlanGraph) -> Result<(PlanId, PlanState), PlannerError>,
 ) -> Result<Synced, PlannerError> {
     if find_variant(tx, &req)?.is_some() {
@@ -916,7 +916,7 @@ pub(crate) fn select(
     tx: &Transaction<'_>,
     plan_id: &PlanId,
     force: bool,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> Result<Selected, PlannerError> {
     let (project, name, variant, v_archived) =
         variant_of(tx, plan_id)?.ok_or_else(|| PlannerError::PlanNotFound {
@@ -1011,7 +1011,7 @@ pub(crate) fn select(
 
 /// End `deliverable_id`'s lease at `now` (lock, file claims, leased hours)
 /// and re-derive its status.
-fn release_lock(state: &mut PlanState, deliverable_id: &str, now: DateTime<Utc>) {
+fn release_lock(state: &mut PlanState, deliverable_id: &str, now: UtcDateTime) {
     state.end_lease(deliverable_id, now);
     if let Some(d) = state
         .graph
@@ -1153,7 +1153,7 @@ pub(crate) fn archive(
     variant: Option<&str>,
     archived: bool,
     force: bool,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> Result<Archived, PlannerError> {
     let line_row = line(tx, project, name)?.ok_or_else(|| line_not_found(project, name))?;
     let mut out = Archived {
@@ -1218,7 +1218,7 @@ fn release_selected_locks(
     name: &str,
     line_row: &LineRow,
     force: bool,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
     out: &mut Archived,
 ) -> Result<(), PlannerError> {
     let Some(selected) = &line_row.selected_variant else {

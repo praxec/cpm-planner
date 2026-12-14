@@ -67,7 +67,8 @@ plan.acquire_cohort {"plan_id": "<plan_id>", "caller_id": "agent-7", "max_count"
 ## 2. Keep the lease
 
 `plan.heartbeat {plan_id, deliverable_id, caller_id, ttl_seconds}` at least every ttl/3. A lapsed
-lease counts toward the lapse limit (10). `LOCK_EXPIRED` or `LOCK_NOT_HELD`: stop and re-acquire.
+lease counts toward the lapse limit (10). `LOCK_EXPIRED` or `LOCK_NOT_HELD`: stop, read `lease`
+(`no_lease`, `held_by_other`, `expired`) and make the call its `next_action` names.
 
 ## 3. Report progress and close
 
@@ -108,6 +109,8 @@ plan.accept {"plan_id": "<plan_id>", "deliverable_id": "<id>", "accepted_by": "m
   (identity required, all five fields); `merge`, `publish`, `activation` for those steps.
 - A gate with `metadata.candidate` needs a record `current` against the candidate's newest identity:
   re-run on the tree the candidate recorded, not a later one.
+- Re-verify or withdraw a Complete deliverable's evidence with `plan.refresh_evidence` (`refresh` or
+  `invalidate`, `expected_latest`), never a mark or a revise; then re-run each `stale_consumers` gate.
 - `override_lock: true` takes over a live lease; only when the holder is gone. `plan.accept` records
   no hours: follow it with a lockless `plan.mark_status` (`complete`, `actual_effort_hours`).
 - Start a gate only when it is ready: a lockless `in_progress`, one run, other work meanwhile. A red
@@ -116,13 +119,16 @@ plan.accept {"plan_id": "<plan_id>", "deliverable_id": "<id>", "accepted_by": "m
 
 Evidence refusals roll back the whole call: `INVALID_EVIDENCE` (malformed record or identity),
 `EVIDENCE_SCOPE_MISMATCH` (wrong scope for the kind), `EVIDENCE_REQUIRED` (declared scope not met;
-strings never count), `EVIDENCE_STALE` (gate record differs from its candidate; read `changed`).
+strings never count; it names the identity fields and an example), `EVIDENCE_STALE` (gate record
+differs from its candidate; read `changed` and `detail`).
 
 ## Lockless marks
 
-A `plan.mark_status` without a lease is allowed and audited. It needs complete prerequisites
-(`PREREQUISITES_INCOMPLETE` otherwise). A lockless `in_progress` persists across restarts, is not
-leasable and is untouched by `plan.force_release`; hand it back with a lockless `ready`.
+A `plan.mark_status` without a lease is allowed and audited. It needs met prerequisites
+(`PREREQUISITES_INCOMPLETE`): an `ss` dependent is Ready once its prerequisite starts; an `ff` (`sf`)
+prerequisite must be complete (started) before the dependent completes. A lockless `in_progress`
+persists, is not leasable and is untouched by `plan.force_release`; hand it back with a lockless
+`ready`. A `metadata.child_plan` node is never leased or marked (`CHILD_PLAN_DERIVED`).
 
 ## Loop and stop
 

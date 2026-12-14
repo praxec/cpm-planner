@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Utc};
+use crate::time::UtcDateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -17,7 +17,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEvent {
     pub id: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: UtcDateTime,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workflow_id: Option<String>,
     pub correlation_id: String,
@@ -35,7 +35,7 @@ impl AuditEvent {
     pub fn new(event_type: impl Into<String>) -> Self {
         Self {
             id: format!("evt_{}", Uuid::new_v4().simple()),
-            timestamp: Utc::now(),
+            timestamp: UtcDateTime::now(),
             workflow_id: None,
             correlation_id: format!("cor_{}", Uuid::new_v4().simple()),
             actor: None,

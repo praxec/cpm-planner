@@ -1,0 +1,91 @@
+{
+  "plan_id": "plan_FIXTURE",
+  "graph": {
+    "deliverables": [
+      {
+        "id": "impl",
+        "owned_files": [
+          "src/lib.rs"
+        ],
+        "prerequisites": [],
+        "estimated_effort_hours": 2.0,
+        "metadata": {
+          "thread": "core",
+          "owner": "agent"
+        }
+      },
+      {
+        "id": "regression",
+        "owned_files": [],
+        "prerequisites": [
+          {
+            "id": "impl",
+            "consumes": "the integrated candidate"
+          }
+        ],
+        "estimated_effort_hours": 1.0,
+        "metadata": {
+          "kind": "gate",
+          "evidence_scope": "gate",
+          "candidate": "impl",
+          "owner": "owner"
+        }
+      },
+      {
+        "id": "docs",
+        "owned_files": [
+          "docs/guide.md"
+        ],
+        "prerequisites": [],
+        "estimated_effort_hours": 3.0,
+        "metadata": {
+          "owner": "agent"
+        }
+      },
+      {
+        "id": "polish",
+        "owned_files": [
+          "src/polish.rs"
+        ],
+        "prerequisites": [
+          {
+            "id": "impl",
+            "consumes": "the implementation"
+          }
+        ],
+        "estimated_effort_hours": 1.5,
+        "metadata": {
+          "thread": "core",
+          "owner": "agent"
+        }
+      },
+      {
+        "id": "signoff",
+        "owned_files": [],
+        "prerequisites": [],
+        "estimated_effort_hours": 0.5,
+        "metadata": {
+          "kind": "manual",
+          "evidence_scope": "manual_approval",
+          "owner": "owner"
+        }
+      },
+      {
+        "id": "notes",
+        "owned_files": [
+          "docs/notes.md"
+        ],
+        "prerequisites": [
+          {
+            "id": "docs",
+            "consumes": "the guide"
+          }
+        ],
+        "estimated_effort_hours": 1.0,
+        "metadata": {
+          "owner": "agent"
+        }
+      }
+    ]
+  }
+}

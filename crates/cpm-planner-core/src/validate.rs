@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use crate::plan::{FINISH_ID, FileMode, MAX_DELIVERABLES, PlanGraph, PlannerError, START_ID};
+use crate::plan::{FINISH_ID, MAX_DELIVERABLES, PlanGraph, PlannerError, START_ID};
 
 /// Reject graphs that fail any structural invariant. Returns
 /// [`PlannerError::InvalidGraph`] with a precise `reason` on first failure.
@@ -82,7 +82,7 @@ pub fn validate_graph(graph: &PlanGraph) -> Result<(), PlannerError> {
     // exclusive must be ordered by prerequisites, so one can never run
     // while the other holds the file. Append/append needs no ordering.
     let mut reach: Option<HashMap<String, HashSet<String>>> = None;
-    let mut claimants: HashMap<&Path, Vec<(&str, FileMode)>> = HashMap::new();
+    let mut claimants: HashMap<&Path, Vec<(&str, &crate::plan::OwnedFile)>> = HashMap::new();
     let mut path_order: Vec<&Path> = Vec::new();
     for d in &graph.deliverables {
         for f in &d.owned_files {
@@ -90,14 +90,14 @@ pub fn validate_graph(graph: &PlanGraph) -> Result<(), PlannerError> {
                 path_order.push(f.path());
                 Vec::new()
             });
-            entry.push((d.id.as_str(), f.mode()));
+            entry.push((d.id.as_str(), f));
         }
     }
     for path in path_order {
         let list = &claimants[path];
-        for (i, &(x, xm)) in list.iter().enumerate() {
-            for &(y, ym) in &list[i + 1..] {
-                if x == y || (xm == FileMode::Append && ym == FileMode::Append) {
+        for (i, &(x, xf)) in list.iter().enumerate() {
+            for &(y, yf) in &list[i + 1..] {
+                if x == y || xf.co_claimable(yf) {
                     continue;
                 }
                 let reach = reach.get_or_insert_with(|| crate::graph::reachability(graph));

@@ -1,0 +1,252 @@
+{
+  "schema": "cpm-planner/overview/v1",
+  "as_of": "2026-03-02T10:31:00.999Z",
+  "detail": "full",
+  "plan": {
+    "plan_id": "plan_FIXTURE",
+    "name": "chrono",
+    "variant": "main",
+    "revision": 1,
+    "selected": true,
+    "archived": false,
+    "active_plan": null,
+    "definition_drift": null,
+    "baseline": {
+      "baseline_number": 1,
+      "as_of": "2026-03-02T09:00:00Z",
+      "schedule": "cpm"
+    },
+    "plan_complete": false
+  },
+  "counts": {
+    "total": 5,
+    "pending": 0,
+    "ready": 3,
+    "in_progress": 1,
+    "superseded_revision": 0,
+    "complete": 1,
+    "failed": 0,
+    "milestones": 0,
+    "milestones_complete": 0,
+    "leases": 1
+  },
+  "ev": {
+    "state": "baselined",
+    "baseline_number": 1,
+    "backfilled": false,
+    "bac": 8.0,
+    "pv": 3.533888339996338,
+    "ev": 2.0,
+    "ac": 1.2666666507720947,
+    "sv": -1.533888339996338,
+    "cv": 0.7333333492279053,
+    "spi": 0.5659488439559937,
+    "cpi": 1.5789474248886108,
+    "eac": 5.066666603088379,
+    "etc": 3.799999952316284,
+    "vac": 2.933333396911621,
+    "tcpi": 0.8910890817642212,
+    "undefined": [],
+    "alerts": [],
+    "critical_float_consumed_hours": 0.0,
+    "excluded_unbaselined": 0
+  },
+  "critical_path_hours": 3.5,
+  "critical_path": {
+    "total": 2,
+    "omitted": 0,
+    "items": [
+      {
+        "id": "impl",
+        "title": "impl",
+        "status": "complete",
+        "kind": "work",
+        "owner": "agent",
+        "evidence": {
+          "deliverable_id": "impl",
+          "required_scope": "focused",
+          "scope_source": "default",
+          "entries": 1,
+          "verdict": "unknown",
+          "record": {
+            "index": 0,
+            "scope": "focused",
+            "verdict": "unknown",
+            "target_source": null,
+            "changed": [],
+            "unknown": [
+              "tree",
+              "dependency_lock",
+              "toolchain",
+              "test_contract",
+              "environment"
+            ],
+            "recorded_at": "2026-03-02T10:15:42.123456789Z",
+            "recorded_by": "w1"
+          }
+        },
+        "hours": 2.0,
+        "remaining_hours": 0.0,
+        "feeds_milestones": [],
+        "es": 0.0,
+        "ef": 2.0
+      },
+      {
+        "id": "polish",
+        "title": "polish",
+        "status": "in_progress",
+        "kind": "work",
+        "owner": "agent",
+        "evidence": {
+          "deliverable_id": "polish",
+          "required_scope": "focused",
+          "scope_source": "default",
+          "entries": 0,
+          "verdict": "none",
+          "record": null
+        },
+        "hours": 1.5,
+        "remaining_hours": 1.5,
+        "feeds_milestones": [],
+        "es": 2.0,
+        "ef": 3.5
+      }
+    ]
+  },
+  "milestones": {
+    "total": 0,
+    "omitted": 0,
+    "items": []
+  },
+  "ready": {
+    "total": 3,
+    "omitted": 0,
+    "items": [
+      {
+        "id": "docs",
+        "title": "docs",
+        "status": "ready",
+        "kind": "work",
+        "owner": "agent",
+        "evidence": {
+          "deliverable_id": "docs",
+          "required_scope": "focused",
+          "scope_source": "default",
+          "entries": 0,
+          "verdict": "none",
+          "record": null
+        },
+        "action": "acquire",
+        "float": 0.5,
+        "critical": false,
+        "owned_files": [
+          "docs/guide.md"
+        ]
+      },
+      {
+        "id": "regression",
+        "title": "regression",
+        "status": "ready",
+        "kind": "gate",
+        "owner": "owner",
+        "evidence": {
+          "deliverable_id": "regression",
+          "required_scope": "gate",
+          "scope_source": "declared",
+          "entries": 0,
+          "verdict": "none",
+          "record": null
+        },
+        "action": "accept",
+        "float": 0.5,
+        "critical": false
+      },
+      {
+        "id": "signoff",
+        "title": "signoff",
+        "status": "ready",
+        "kind": "manual",
+        "owner": "owner",
+        "evidence": {
+          "deliverable_id": "signoff",
+          "required_scope": "manual_approval",
+          "scope_source": "declared",
+          "entries": 0,
+          "verdict": "none",
+          "record": null
+        },
+        "action": "accept",
+        "float": 3.0,
+        "critical": false
+      }
+    ]
+  },
+  "blocked": {
+    "total": 0,
+    "omitted": 0,
+    "items": []
+  },
+  "leases": {
+    "total": 1,
+    "omitted": 0,
+    "items": [
+      {
+        "id": "polish",
+        "title": "polish",
+        "status": "in_progress",
+        "kind": "work",
+        "owner": "agent",
+        "evidence": {
+          "deliverable_id": "polish",
+          "required_scope": "focused",
+          "scope_source": "default",
+          "entries": 0,
+          "verdict": "none",
+          "record": null
+        },
+        "caller_id": "w1",
+        "acquired_at": "2026-03-02T10:31:00.999Z",
+        "expires_at": "2026-03-02T10:41:00.999Z",
+        "expired": false,
+        "seconds_remaining": 600
+      }
+    ]
+  },
+  "attention": {
+    "total": 1,
+    "omitted": 0,
+    "items": [
+      {
+        "id": "docs",
+        "title": "docs",
+        "status": "ready",
+        "kind": "work",
+        "owner": "agent",
+        "evidence": {
+          "deliverable_id": "docs",
+          "required_scope": "focused",
+          "scope_source": "default",
+          "entries": 0,
+          "verdict": "none",
+          "record": null
+        },
+        "code": "LAPSED",
+        "attempt_count": 1,
+        "failure_count": 0,
+        "lapse_count": 1
+      }
+    ]
+  },
+  "evidence_counts": {
+    "current": 0,
+    "stale": 0,
+    "unknown": 1,
+    "unbound": 0,
+    "none": 4
+  },
+  "stale_evidence": {
+    "total": 0,
+    "omitted": 0,
+    "items": []
+  }
+}

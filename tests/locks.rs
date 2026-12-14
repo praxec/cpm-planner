@@ -8,13 +8,13 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
 use cpm_planner::audit::MemoryAuditSink;
 use cpm_planner::plan::{
     AcceptRequest, AcquireRequest, CallerId, Deliverable, DeliverableStatus, ForceReleaseRequest,
     HeartbeatRequest, MarkStatusRequest, PlanGraph, PlannerError,
 };
 use cpm_planner::ports::Planner;
+use cpm_planner::time::{SignedDuration, UtcDateTime};
 use cpm_planner::{BasicCpmPlanner, MAX_ATTEMPTS, MAX_LAPSES};
 
 fn deliverable(id: &str, files: &[&str], prereqs: &[&str], effort: Option<f32>) -> Deliverable {
@@ -39,6 +39,7 @@ fn appending(id: &str, path: &str) -> Deliverable {
     d.owned_files = vec![cpm_planner::plan::OwnedFile::Claim {
         path: PathBuf::from(path),
         mode: Some(cpm_planner::plan::FileMode::Append),
+        region: None,
     }];
     d
 }
@@ -50,21 +51,21 @@ fn caller(id: &str) -> CallerId {
 /// Mutable, thread-safe `now` source. Tests advance it by calling `set`.
 #[derive(Clone)]
 struct TestClock {
-    now: Arc<Mutex<DateTime<Utc>>>,
+    now: Arc<Mutex<UtcDateTime>>,
 }
 
 impl TestClock {
-    fn new(start: DateTime<Utc>) -> Self {
+    fn new(start: UtcDateTime) -> Self {
         Self {
             now: Arc::new(Mutex::new(start)),
         }
     }
 
-    fn set(&self, when: DateTime<Utc>) {
+    fn set(&self, when: UtcDateTime) {
         *self.now.lock().expect("test clock not poisoned") = when;
     }
 
-    fn read(&self) -> DateTime<Utc> {
+    fn read(&self) -> UtcDateTime {
         *self.now.lock().expect("test clock not poisoned")
     }
 }
@@ -72,7 +73,7 @@ impl TestClock {
 #[tokio::test]
 async fn ttl_expiry_test() {
     let audit = Arc::new(MemoryAuditSink::new());
-    let clock = TestClock::new(Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap());
+    let clock = TestClock::new(UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap());
     let clock_arc = clock.clone();
     let planner = BasicCpmPlanner::with_parts(
         audit.clone(),
@@ -97,7 +98,7 @@ async fn ttl_expiry_test() {
 
     // Advance time past TTL. Next acquire_cohort should reap the expired
     // lock and re-offer `a` to a different caller.
-    clock.set(Utc.with_ymd_and_hms(2026, 1, 1, 0, 5, 0).unwrap());
+    clock.set(UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 5, 0).unwrap());
 
     let cohort2 = planner
         .acquire_cohort(AcquireRequest::new(
@@ -124,7 +125,7 @@ async fn ttl_expiry_test() {
 #[tokio::test]
 async fn acquire_with_ttl_sets_lock_expiry() {
     let audit = Arc::new(MemoryAuditSink::new());
-    let t0 = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let t0 = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
     let clock = TestClock::new(t0);
     let clock_arc = clock.clone();
     let planner = BasicCpmPlanner::with_parts(
@@ -146,14 +147,14 @@ async fn acquire_with_ttl_sets_lock_expiry() {
         .unwrap();
     assert_eq!(
         cohort.rows[0].lock.expires_at,
-        t0 + chrono::Duration::hours(2)
+        t0 + SignedDuration::from_hours(2)
     );
 }
 
 #[tokio::test]
 async fn acquire_ttl_above_max_is_clamped() {
     let audit = Arc::new(MemoryAuditSink::new());
-    let t0 = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let t0 = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
     let clock = TestClock::new(t0);
     let clock_arc = clock.clone();
     let planner = BasicCpmPlanner::with_parts(
@@ -176,14 +177,14 @@ async fn acquire_ttl_above_max_is_clamped() {
         .unwrap();
     assert_eq!(
         cohort.rows[0].lock.expires_at,
-        t0 + chrono::Duration::hours(1)
+        t0 + SignedDuration::from_hours(1)
     );
 }
 
 #[tokio::test]
 async fn heartbeat_with_ttl_extends_to_requested_duration() {
     let audit = Arc::new(MemoryAuditSink::new());
-    let t0 = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let t0 = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
     let clock = TestClock::new(t0);
     let clock_arc = clock.clone();
     let planner = BasicCpmPlanner::with_parts(
@@ -215,13 +216,13 @@ async fn heartbeat_with_ttl_extends_to_requested_duration() {
         .into_iter()
         .find(|l| l.deliverable_id == "a")
         .expect("lock held");
-    assert_eq!(lock.expires_at, t0 + chrono::Duration::hours(3));
+    assert_eq!(lock.expires_at, t0 + SignedDuration::from_hours(3));
 }
 
 #[tokio::test]
 async fn lease_with_long_ttl_survives_past_default_ttl() {
     let audit = Arc::new(MemoryAuditSink::new());
-    let t0 = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let t0 = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
     let clock = TestClock::new(t0);
     let clock_arc = clock.clone();
     let planner = BasicCpmPlanner::with_parts(
@@ -241,7 +242,7 @@ async fn lease_with_long_ttl_survives_past_default_ttl() {
         )
         .await
         .unwrap();
-    clock.set(t0 + chrono::Duration::minutes(30));
+    clock.set(t0 + SignedDuration::from_mins(30));
     let second = planner
         .acquire_cohort(AcquireRequest::new(plan_id, caller("c2"), 1))
         .await
@@ -259,7 +260,7 @@ async fn lease_with_long_ttl_survives_past_default_ttl() {
 #[tokio::test]
 async fn environmental_lapses_do_not_trip_the_failure_circuit_breaker() {
     let audit = Arc::new(MemoryAuditSink::new());
-    let t0 = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let t0 = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
     let clock = TestClock::new(t0);
     let clock_arc = clock.clone();
     let planner = BasicCpmPlanner::with_parts(
@@ -287,7 +288,7 @@ async fn environmental_lapses_do_not_trip_the_failure_circuit_breaker() {
             .await
             .unwrap();
         assert_eq!(cohort.rows.len(), 1, "lease {lapse} must be granted");
-        clock.set(t0 + chrono::Duration::minutes(5 * i64::from(lapse)));
+        clock.set(t0 + SignedDuration::from_mins(5 * i64::from(lapse)));
     }
 
     // The next acquire must STILL lease it: lapses are not failed attempts.
@@ -464,7 +465,7 @@ async fn planner_with_lapse_limited_stuck() -> (
     cpm_planner::plan::PlanId,
 ) {
     let audit = Arc::new(MemoryAuditSink::new());
-    let t0 = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let t0 = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
     let clock = TestClock::new(t0);
     let clock_arc = clock.clone();
     let planner = BasicCpmPlanner::with_parts(
@@ -498,7 +499,7 @@ async fn planner_with_lapse_limited_stuck() -> (
             ))
             .await
             .unwrap();
-        clock.set(t0 + chrono::Duration::minutes(5 * i64::from(lapse)));
+        clock.set(t0 + SignedDuration::from_mins(5 * i64::from(lapse)));
     }
     (planner, audit, clock, plan_id)
 }
@@ -1000,7 +1001,7 @@ async fn force_release_audit_includes_reason() {
 
 #[tokio::test]
 async fn accept_ignores_expired_foreign_lease() {
-    let t0 = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let t0 = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
     let clock = TestClock::new(t0);
     let clock_arc = clock.clone();
     let planner = BasicCpmPlanner::with_parts(
@@ -1017,7 +1018,7 @@ async fn accept_ignores_expired_foreign_lease() {
         .acquire_cohort(AcquireRequest::new(plan_id.clone(), caller("w1"), 1))
         .await
         .unwrap();
-    clock.set(t0 + chrono::Duration::minutes(5));
+    clock.set(t0 + SignedDuration::from_mins(5));
     let result = planner
         .accept(AcceptRequest::new(plan_id, "a", "owner", "ok"))
         .await;
@@ -1027,7 +1028,7 @@ async fn accept_ignores_expired_foreign_lease() {
 async fn lock_expiry(
     planner: &BasicCpmPlanner,
     plan_id: &cpm_planner::plan::PlanId,
-) -> DateTime<Utc> {
+) -> UtcDateTime {
     planner
         .status(plan_id)
         .await
@@ -1040,7 +1041,7 @@ async fn lock_expiry(
 }
 
 async fn long_lease_planner() -> (BasicCpmPlanner, TestClock, cpm_planner::plan::PlanId) {
-    let t0 = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let t0 = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
     let clock = TestClock::new(t0);
     let clock_arc = clock.clone();
     let planner = BasicCpmPlanner::with_parts(
@@ -1068,21 +1069,21 @@ async fn long_lease_planner() -> (BasicCpmPlanner, TestClock, cpm_planner::plan:
 #[tokio::test]
 async fn heartbeat_without_ttl_never_shortens_long_lease() {
     let (planner, clock, plan_id) = long_lease_planner().await;
-    clock.set(Utc.with_ymd_and_hms(2026, 1, 1, 0, 10, 0).unwrap());
+    clock.set(UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 10, 0).unwrap());
     planner
         .heartbeat(HeartbeatRequest::new(plan_id.clone(), "a", caller("c1")))
         .await
         .unwrap();
     assert_eq!(
         lock_expiry(&planner, &plan_id).await,
-        Utc.with_ymd_and_hms(2026, 1, 1, 2, 0, 0).unwrap()
+        UtcDateTime::from_ymd_hms(2026, 1, 1, 2, 0, 0).unwrap()
     );
 }
 
 #[tokio::test]
 async fn heartbeat_with_explicit_shorter_ttl_shortens_lease() {
     let (planner, clock, plan_id) = long_lease_planner().await;
-    clock.set(Utc.with_ymd_and_hms(2026, 1, 1, 0, 10, 0).unwrap());
+    clock.set(UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 10, 0).unwrap());
     planner
         .heartbeat(
             HeartbeatRequest::new(plan_id.clone(), "a", caller("c1"))
@@ -1092,7 +1093,7 @@ async fn heartbeat_with_explicit_shorter_ttl_shortens_lease() {
         .unwrap();
     assert_eq!(
         lock_expiry(&planner, &plan_id).await,
-        Utc.with_ymd_and_hms(2026, 1, 1, 0, 11, 0).unwrap()
+        UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 11, 0).unwrap()
     );
 }
 

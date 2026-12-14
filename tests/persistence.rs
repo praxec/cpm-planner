@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
 use cpm_planner::audit::NullAuditSink;
 use cpm_planner::earned_value::BaselineRequest;
 use cpm_planner::plan::{
@@ -20,6 +19,7 @@ use cpm_planner::plan::{
     HeartbeatRequest, MarkStatusRequest, PlanGraph, PlannerError,
 };
 use cpm_planner::ports::Planner;
+use cpm_planner::time::{SignedDuration, UtcDateTime};
 use cpm_planner::{BasicCpmPlanner, SqlitePlanStore};
 
 // ---------------------------------------------------------------------
@@ -71,21 +71,21 @@ fn open_planner_with_clock(path: &Path, ttl: Duration, clock: TestClock) -> Basi
 
 #[derive(Clone)]
 struct TestClock {
-    now: Arc<Mutex<DateTime<Utc>>>,
+    now: Arc<Mutex<UtcDateTime>>,
 }
 
 impl TestClock {
-    fn at(start: DateTime<Utc>) -> Self {
+    fn at(start: UtcDateTime) -> Self {
         Self {
             now: Arc::new(Mutex::new(start)),
         }
     }
 
-    fn set(&self, when: DateTime<Utc>) {
+    fn set(&self, when: UtcDateTime) {
         *self.now.lock().expect("test clock not poisoned") = when;
     }
 
-    fn read(&self) -> DateTime<Utc> {
+    fn read(&self) -> UtcDateTime {
         *self.now.lock().expect("test clock not poisoned")
     }
 }
@@ -351,10 +351,7 @@ async fn expired_lock_is_reclaimable_by_another_connection() {
     // Far-future fake clock: SqlitePlanStore::open runs a startup
     // quarantine against the REAL wall clock, and these locks must not be
     // swept by it — this test exercises the acquire-path reap only.
-    let t0 = Utc
-        .with_ymd_and_hms(2100, 1, 1, 0, 0, 0)
-        .single()
-        .expect("valid t0");
+    let t0 = UtcDateTime::from_ymd_hms(2100, 1, 1, 0, 0, 0).expect("valid t0");
 
     let planner_a = open_planner_with_clock(&db.path, Duration::from_secs(60), TestClock::at(t0));
     let plan_id = planner_a.submit_plan(chain_graph()).await.expect("submit");
@@ -368,7 +365,7 @@ async fn expired_lock_is_reclaimable_by_another_connection() {
         .expect("acquire d1");
 
     // Ten minutes later (well past the 60s TTL) another connection asks.
-    let late = TestClock::at(t0 + chrono::Duration::minutes(10));
+    let late = TestClock::at(t0 + SignedDuration::from_mins(10));
     let planner_b = open_planner_with_clock(&db.path, Duration::from_secs(60), late);
     let cohort = planner_b
         .acquire_cohort(AcquireRequest::new(
@@ -388,10 +385,7 @@ async fn expired_lock_is_quarantined_on_reopen() {
     let db = TempDb::new();
     // A clock far in the past: the persisted lock's TTL has lapsed
     // relative to the real wall clock used by the startup quarantine.
-    let ancient = Utc
-        .with_ymd_and_hms(2020, 1, 1, 0, 0, 0)
-        .single()
-        .expect("valid t0");
+    let ancient = UtcDateTime::from_ymd_hms(2020, 1, 1, 0, 0, 0).expect("valid t0");
 
     let plan_id = {
         let planner =
@@ -445,10 +439,7 @@ async fn heartbeat_ttl_refresh_is_persisted_across_connections() {
     let db = TempDb::new();
     // Far-future fake clock so the startup quarantine (real wall clock)
     // in each SqlitePlanStore::open cannot reap the lock under test.
-    let t0 = Utc
-        .with_ymd_and_hms(2100, 1, 1, 0, 0, 0)
-        .single()
-        .expect("valid t0");
+    let t0 = UtcDateTime::from_ymd_hms(2100, 1, 1, 0, 0, 0).expect("valid t0");
     let ttl = Duration::from_secs(60);
 
     let clock_a = TestClock::at(t0);
@@ -464,7 +455,7 @@ async fn heartbeat_ttl_refresh_is_persisted_across_connections() {
         .expect("acquire d1"); // expires t0+60
 
     // Heartbeat at t0+30 pushes expiry to t0+90 — persisted, not in-memory.
-    clock_a.set(t0 + chrono::Duration::seconds(30));
+    clock_a.set(t0 + SignedDuration::from_secs(30));
     planner_a
         .heartbeat(HeartbeatRequest::new(
             plan_id.clone(),
@@ -479,7 +470,7 @@ async fn heartbeat_ttl_refresh_is_persisted_across_connections() {
     let planner_b = open_planner_with_clock(
         &db.path,
         ttl,
-        TestClock::at(t0 + chrono::Duration::seconds(70)),
+        TestClock::at(t0 + SignedDuration::from_secs(70)),
     );
     let cohort = planner_b
         .acquire_cohort(AcquireRequest::new(
@@ -498,7 +489,7 @@ async fn heartbeat_ttl_refresh_is_persisted_across_connections() {
     let planner_c = open_planner_with_clock(
         &db.path,
         ttl,
-        TestClock::at(t0 + chrono::Duration::seconds(120)),
+        TestClock::at(t0 + SignedDuration::from_secs(120)),
     );
     let cohort = planner_c
         .acquire_cohort(AcquireRequest::new(
@@ -530,16 +521,13 @@ async fn lapse_count_survives_reopen_and_never_trips_the_failure_breaker() {
     // Far-future fake clock: the startup quarantine in each open() runs
     // against the REAL wall clock and must not sweep these locks; expiry
     // is driven by the fake clock on the acquire path.
-    let t0 = Utc
-        .with_ymd_and_hms(2100, 1, 1, 0, 0, 0)
-        .single()
-        .expect("valid t0");
+    let t0 = UtcDateTime::from_ymd_hms(2100, 1, 1, 0, 0, 0).expect("valid t0");
 
     let mut plan_id = None;
     for lease in 1..=cpm_planner::MAX_ATTEMPTS {
         // Each iteration is a fresh "process", opened after the previous
         // process's lock has already lapsed on the fake clock.
-        let now = t0 + chrono::Duration::minutes(10 * i64::from(lease));
+        let now = t0 + SignedDuration::from_mins(10 * i64::from(lease));
         let planner = open_planner_with_clock(&db.path, ttl, TestClock::at(now));
         let id = planner.submit_plan(chain_graph()).await.expect("submit");
         let cohort = planner
@@ -568,7 +556,7 @@ async fn lapse_count_survives_reopen_and_never_trips_the_failure_breaker() {
     let planner = open_planner_with_clock(
         &db.path,
         ttl,
-        TestClock::at(t0 + chrono::Duration::hours(10)),
+        TestClock::at(t0 + SignedDuration::from_hours(10)),
     );
     let cohort = planner
         .acquire_cohort(AcquireRequest::new(
@@ -957,6 +945,7 @@ async fn append_holders_survive_reopen() {
         d.owned_files = vec![cpm_planner::plan::OwnedFile::Claim {
             path: PathBuf::from("REGISTRY.md"),
             mode: Some(cpm_planner::plan::FileMode::Append),
+            region: None,
         }];
         d
     };
@@ -1125,10 +1114,7 @@ async fn lease_held_in_progress_without_lock_is_still_quarantined_on_restart() {
 #[tokio::test]
 async fn lease_after_lockless_hand_back_is_quarantined_normally_after_expiry() {
     let db = TempDb::new();
-    let ancient = Utc
-        .with_ymd_and_hms(2020, 1, 1, 0, 0, 0)
-        .single()
-        .expect("valid t0");
+    let ancient = UtcDateTime::from_ymd_hms(2020, 1, 1, 0, 0, 0).expect("valid t0");
     let plan_id = lockless_in_progress_d1(&db.path, chain_graph()).await;
     {
         // The owner hands d1 back, and a worker leases it; the lease has

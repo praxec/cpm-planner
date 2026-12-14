@@ -14,7 +14,7 @@
 //! start.
 
 use crate::plan::PlannerError;
-use chrono::{DateTime, Datelike, Duration, Timelike, Utc};
+use crate::time::{SignedDuration, UtcDateTime};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -23,6 +23,9 @@ use std::collections::BTreeMap;
 const WEEK: f64 = 168.0;
 /// Tolerance for comparing window boundaries and remaining work, in hours.
 const TOL: f64 = 1e-9;
+/// Hours past the next open at which work finishes when its finish bound
+/// falls in a closed gap (see [`WorkWindows::start_to_finish_after`]).
+pub const FINISH_NUDGE: f64 = 1e-4;
 /// Maximum entries in a [`CalendarMap`], `default` included.
 pub const MAX_CALENDAR_ENTRIES: usize = 256;
 /// The fallback entry of a [`CalendarMap`].
@@ -304,7 +307,7 @@ impl CalendarMap {
     /// The windows of calendar `keys` (their intersection) anchored at
     /// `start`. An empty `keys` is always open. `None` when the
     /// intersection has no open time in a week.
-    pub fn windows(&self, keys: &[String], start: DateTime<Utc>) -> Option<WorkWindows> {
+    pub fn windows(&self, keys: &[String], start: UtcDateTime) -> Option<WorkWindows> {
         let mut weekly: Option<Vec<(f64, f64)>> = None;
         for key in keys {
             let own = self
@@ -417,24 +420,24 @@ impl<'de> Deserialize<'de> for CalendarSpec {
 #[serde(deny_unknown_fields)]
 pub struct ScheduleCalendar {
     pub calendar: CalendarSpec,
-    pub start: DateTime<Utc>,
+    pub start: UtcDateTime,
 }
 
 impl ScheduleCalendar {
-    pub fn new(calendar: CalendarSpec, start: DateTime<Utc>) -> Self {
+    pub fn new(calendar: CalendarSpec, start: UtcDateTime) -> Self {
         Self { calendar, start }
     }
 
     /// The instant `hours` wall-clock hours after the plan start, to the
     /// millisecond.
-    pub fn instant(&self, hours: f64) -> DateTime<Utc> {
+    pub fn instant(&self, hours: f64) -> UtcDateTime {
         instant_after(self.start, hours)
     }
 }
 
 /// The instant `hours` wall-clock hours after `start`, to the millisecond.
-pub fn instant_after(start: DateTime<Utc>, hours: f64) -> DateTime<Utc> {
-    start + Duration::milliseconds((hours * 3_600_000.0).round() as i64)
+pub fn instant_after(start: UtcDateTime, hours: f64) -> UtcDateTime {
+    start + SignedDuration::from_millis((hours * 3_600_000.0).round() as i64)
 }
 
 /// Open time of one deliverable, anchored at a plan start. Times passed to
@@ -462,12 +465,12 @@ impl WorkWindows {
 
     /// The windows of one calendar anchored at `start`. Assumes a
     /// validated calendar.
-    pub fn of(calendar: &Calendar, start: DateTime<Utc>) -> Self {
+    pub fn of(calendar: &Calendar, start: UtcDateTime) -> Self {
         Self::from_weekly(calendar.weekly_intervals(), start)
             .expect("INVARIANT: a validated calendar has open time every week")
     }
 
-    fn from_weekly(weekly: Vec<(f64, f64)>, start: DateTime<Utc>) -> Option<Self> {
+    fn from_weekly(weekly: Vec<(f64, f64)>, start: UtcDateTime) -> Option<Self> {
         let per_week: f64 = weekly.iter().map(|(a, b)| b - a).sum();
         if per_week <= TOL {
             return None;
@@ -475,8 +478,8 @@ impl WorkWindows {
         if per_week >= WEEK - TOL {
             return Some(Self::always_open());
         }
-        let anchor = f64::from(start.weekday().num_days_from_monday()) * 24.0
-            + f64::from(start.num_seconds_from_midnight()) / 3600.0
+        let anchor = f64::from(start.days_from_monday()) * 24.0
+            + f64::from(start.seconds_from_midnight()) / 3600.0
             + f64::from(start.nanosecond()) / 3.6e12;
         Some(Self {
             weekly,
@@ -607,6 +610,24 @@ impl WorkWindows {
         }
     }
 
+    /// The earliest start for work of `len` whose finish must be at or
+    /// after `f` (a finish-to-finish or start-to-finish bound, #160). When
+    /// `f` falls in a closed gap the work cannot finish there, so it
+    /// finishes [`FINISH_NUDGE`] hours after the next open; otherwise this
+    /// is [`Self::retreat`]. `f - len` (or `f` for `len <= 0`) when always
+    /// open.
+    pub fn start_to_finish_after(&self, f: f64, len: f64) -> f64 {
+        if len <= 0.0 {
+            return f;
+        }
+        let r = self.retreat(f, len);
+        if self.is_always_open() || self.advance(self.open_at(r), len) >= f - TOL {
+            r
+        } else {
+            self.retreat(self.open_at(f) + FINISH_NUDGE, len)
+        }
+    }
+
     /// The latest instant `<= t` that ends open time: `t` itself when the
     /// windows are open just before `t`, else the previous close.
     fn close_before(&self, t: f64) -> f64 {
@@ -651,7 +672,7 @@ mod tests {
         }
     }
 
-    fn at(s: &str) -> DateTime<Utc> {
+    fn at(s: &str) -> UtcDateTime {
         s.parse().expect("rfc3339")
     }
 

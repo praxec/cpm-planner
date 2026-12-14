@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
 use cpm_planner::audit::MemoryAuditSink;
 use cpm_planner::compare::CompareRequest;
 use cpm_planner::edits::GraphEdit;
@@ -17,6 +16,7 @@ use cpm_planner::plan::{
 };
 use cpm_planner::ports::Planner;
 use cpm_planner::project::ProjectRoot;
+use cpm_planner::time::{SignedDuration, UtcDateTime};
 use cpm_planner::{BasicCpmPlanner, SqlitePlanStore};
 
 // ---------------------------------------------------------------------
@@ -64,17 +64,17 @@ impl Drop for TempDb {
 
 #[derive(Clone)]
 struct TestClock {
-    now: Arc<Mutex<DateTime<Utc>>>,
+    now: Arc<Mutex<UtcDateTime>>,
 }
 
 impl TestClock {
-    fn at(start: DateTime<Utc>) -> Self {
+    fn at(start: UtcDateTime) -> Self {
         Self {
             now: Arc::new(Mutex::new(start)),
         }
     }
 
-    fn set(&self, when: DateTime<Utc>) {
+    fn set(&self, when: UtcDateTime) {
         *self.now.lock().unwrap() = when;
     }
 }
@@ -772,7 +772,7 @@ async fn forced_revision_frees_the_released_lock() {
 #[tokio::test]
 async fn revise_reaps_expired_lock_first() {
     let sink = MemoryAuditSink::new();
-    let start = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let start = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
     let clock = TestClock::at(start);
     let reader = clock.clone();
     let planner = BasicCpmPlanner::with_parts(
@@ -782,7 +782,7 @@ async fn revise_reaps_expired_lock_first() {
     );
     let plan_id = planner.submit_plan(chain()).await.unwrap();
     acquire_a(&planner, &plan_id).await;
-    clock.set(start + chrono::Duration::seconds(120));
+    clock.set(start + SignedDuration::from_secs(120));
     planner
         .revise_plan(ReviseRequest::new(plan_id, chain_plus_c()))
         .await
@@ -1244,7 +1244,7 @@ async fn forced_select_returns_released_deliverable_to_ready() {
 
 #[tokio::test]
 async fn select_reaps_expired_old_locks_instead_of_refusing() {
-    let start = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let start = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
     let clock = TestClock::at(start);
     let reader = clock.clone();
     let planner = BasicCpmPlanner::with_parts(
@@ -1254,13 +1254,13 @@ async fn select_reaps_expired_old_locks_instead_of_refusing() {
     );
     let (main, alt) = main_and_alt(&planner).await;
     acquire_a(&planner, &main).await;
-    clock.set(start + chrono::Duration::seconds(120));
+    clock.set(start + SignedDuration::from_secs(120));
     assert!(planner.select_variant(&alt, false).await.is_ok());
 }
 
 #[tokio::test]
 async fn select_counts_reaped_lock_as_a_lapse() {
-    let start = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let start = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
     let clock = TestClock::at(start);
     let reader = clock.clone();
     let planner = BasicCpmPlanner::with_parts(
@@ -1270,7 +1270,7 @@ async fn select_counts_reaped_lock_as_a_lapse() {
     );
     let (main, alt) = main_and_alt(&planner).await;
     acquire_a(&planner, &main).await;
-    clock.set(start + chrono::Duration::seconds(120));
+    clock.set(start + SignedDuration::from_secs(120));
     planner.select_variant(&alt, false).await.unwrap();
     let rows = planner.status(&main).await.unwrap().deliverables;
     let lapses = rows.iter().find(|r| r.0 == "a").map(|r| r.4);
@@ -1529,7 +1529,7 @@ async fn refused_line_archive_leaves_line_listed() {
 
 #[tokio::test]
 async fn archiving_line_with_expired_lock_succeeds() {
-    let start = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let start = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
     let clock = TestClock::at(start);
     let reader = clock.clone();
     let planner = BasicCpmPlanner::with_parts(
@@ -1539,7 +1539,7 @@ async fn archiving_line_with_expired_lock_succeeds() {
     );
     let (main, _) = main_and_alt(&planner).await;
     acquire_a(&planner, &main).await;
-    clock.set(start + chrono::Duration::seconds(120));
+    clock.set(start + SignedDuration::from_secs(120));
     assert!(
         planner
             .archive(PROJECT, "web", None, true, false)

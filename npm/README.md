@@ -63,7 +63,7 @@ launcher.
    it. On any failure the partial files are deleted.
 4. Extracts the binary with the system tools. A `.tar.gz` goes through `tar`,
    which ships with Linux, macOS and Windows 10 and later. A `.zip` (Windows)
-   goes through PowerShell `Expand-Archive`. Archives with absolute paths, `..`
+   goes through .NET `ZipFile.ExtractToDirectory` from PowerShell. Archives with absolute paths, `..`
    segments or links are refused.
 5. Moves the binary into a per-version cache with an atomic rename:
 

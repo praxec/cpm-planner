@@ -262,8 +262,10 @@ function extractTarGz(workDir, archiveName, extractName) {
   }
 }
 
-// Extracts a .zip on Windows with PowerShell's Expand-Archive after the same
-// entry checks as scripts/install.ps1. Paths go through env vars, not quoting.
+// Extracts a .zip on Windows with System.IO.Compression.ZipFile after the same
+// entry checks as scripts/install.ps1. Expand-Archive is not used: on current
+// Windows PowerShell it can fail to bind ExtractToDirectory ("Cannot find an
+// overload ... argument count: 3"). Paths go through env vars, not quoting.
 function extractZip(workDir, archiveName, extractName) {
   if (process.platform !== 'win32') throw new LauncherError('.zip assets are only extracted on Windows');
   const script = [
@@ -274,7 +276,7 @@ function extractZip(workDir, archiveName, extractName) {
     "  if ([System.IO.Path]::IsPathRooted($e.FullName) -or $e.FullName -match '(^|[\\\\/])\\.\\.([\\\\/]|$)') { throw \"unsafe path in archive: $($e.FullName)\" }",
     "  if ((($e.ExternalAttributes -shr 16) -band 0xF000) -eq 0xA000) { throw \"symlink in archive: $($e.FullName)\" }",
     '} } finally { $zip.Dispose() }',
-    'Expand-Archive -LiteralPath $env:CPM_ZIP -DestinationPath $env:CPM_DEST -Force',
+    '[System.IO.Compression.ZipFile]::ExtractToDirectory($env:CPM_ZIP, $env:CPM_DEST)',
   ].join('\n');
   try {
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {

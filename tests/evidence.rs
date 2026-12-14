@@ -692,3 +692,106 @@ async fn an_idempotent_accept_stores_nothing() {
         .unwrap();
     assert_eq!(planner.evidence(&plan_id).await.unwrap()["code"].len(), 1);
 }
+
+// ---------------------------------------------------------------------------
+// What a closing record is (#144)
+// ---------------------------------------------------------------------------
+
+/// `integration-gate`, a gate declaring `evidence_scope: "gate"`, closed with
+/// a plain string by a lockless mark.
+async fn gate_closed_with_a_string() -> String {
+    let graph = PlanGraph {
+        deliverables: vec![deliverable(
+            "integration-gate",
+            &[],
+            &[],
+            json!({"artifact": "green run", "kind": "gate", "evidence_scope": "gate"}),
+        )],
+        max_chained_dispatch: None,
+    };
+    let (planner, plan_id) = submit(graph).await;
+    planner
+        .mark_status(
+            MarkStatusRequest::new(
+                plan_id,
+                "integration-gate",
+                CallerId("manager".into()),
+                DeliverableStatus::Complete,
+            )
+            .with_evidence("merged PR, CI green"),
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+}
+
+#[tokio::test]
+async fn evidence_required_names_the_identity_fields_of_the_scope() {
+    let message = gate_closed_with_a_string().await;
+    assert!(
+        message.contains(
+            "identity fields required: tree, dependency_lock, toolchain, test_contract, \
+             environment"
+        ),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn evidence_required_shows_an_example_record() {
+    let message = gate_closed_with_a_string().await;
+    assert!(message.contains(r#""scope":"gate""#), "{message}");
+}
+
+#[tokio::test]
+async fn evidence_required_says_a_string_never_satisfies_it() {
+    let message = gate_closed_with_a_string().await;
+    assert!(
+        message.contains("a plain string never satisfies it"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn evidence_required_on_a_gate_with_a_candidate_names_the_candidate() {
+    let (planner, plan_id) = code_done().await;
+    let err = planner
+        .accept(accept(&plan_id, "gate", "green"))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("candidate 'code'"), "{err}");
+}
+
+#[test]
+fn the_example_gate_record_is_a_valid_record() {
+    let example = cpm_planner::evidence::example_record(Scope::Gate);
+    assert!(EvidenceRecord::from_json(example).is_ok());
+}
+
+#[test]
+fn the_example_activation_record_carries_only_its_required_fields() {
+    let example = cpm_planner::evidence::example_record(Scope::Activation);
+    let mut keys: Vec<String> = example["identity"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    assert_eq!(keys, vec!["environment", "schema_version", "tree"]);
+}
+
+#[test]
+fn a_manual_approval_requires_no_identity_fields() {
+    assert!(cpm_planner::evidence::required_identity_fields(Scope::ManualApproval).is_empty());
+}
+
+#[tokio::test]
+async fn evidence_stale_compares_the_recorded_and_candidate_values() {
+    let (planner, plan_id) = code_done().await;
+    let err = planner
+        .accept(accept(&plan_id, "gate", record(Scope::Gate, "t2")))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("tree recorded t2 vs t1"), "{err}");
+}

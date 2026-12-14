@@ -1,0 +1,4 @@
+{
+  "format": "markdown",
+  "markdown": "# Explain: chrono/main\n\n`plan_FIXTURE` rev 1 · as of 2026-03-02T10:31:00.999+00:00\n\n## `polish`\n\nleased\nLeased by `w1` until 2026-03-02T10:41:00.999+00:00.\nOn the critical path: each hour it slips moves the plan finish by an hour.\n\n## Next work\n\n- **Ready, with slack** (3): `docs` acquire; `regression` accept (gate closes with a gate record: tree, dependency_lock, toolchain, test_contract, environment); `signoff` accept\n"
+}

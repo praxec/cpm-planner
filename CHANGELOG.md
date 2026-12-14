@@ -7,6 +7,118 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-14
+
+### Added
+
+- Precedence relationships on edges (`type`: `fs` | `ss` | `ff` | `sf`) with lags and leads
+  (negative `lag_hours`) in CPM, levelling (with calendars), Monte Carlo, earned value and
+  readiness: an `ss` dependent is Ready once its prerequisite starts, and completing a deliverable
+  with an unfinished `ff` (or unstarted `sf`) prerequisite is `PREREQUISITES_INCOMPLETE`. See
+  [docs/precedence.md](docs/precedence.md) (#160).
+- `free_float`, `independent_float` and `interfering_float` on `plan.status` and `plan.simulate`
+  rows, levelled `free_float` on `plan.schedule` rows, and `near_critical` on `plan.status` and
+  `plan.schedule` (threshold `near_critical_hours`, default 10% of the makespan) (#161).
+- `plan.crash`: least-cost crashing across executor pools. Deliverables declare `metadata.modes`;
+  the tool returns the time-cost curve, rejected steps and `plan.fork` edits (#162).
+- `plan.optimize` proposal kinds `relationship_type` (fs to ss plus lag from
+  `metadata.available_at`), `fan_in_union` (from `FAN_IN_CARAVAN`) and `pool_route` (a cheaper
+  pool within free float); `false_dependency` and `parallel_cohort` also take
+  `EDGE_ARTIFACT_UNRESOLVED`, `COPIED_PRODUCER_ARTIFACT` and `BRANCH_BASE_EDGE` (#155, #160, #161,
+  #163).
+- Plan-of-plans: a deliverable with `metadata.child_plan: "<line>"` stands for another plan line.
+  Its status is derived (complete when the line's selected variant is), it is never leased,
+  `plan.mark_status`/`plan.accept` on it are `CHILD_PLAN_DERIVED`, and `plan.lint`,
+  `plan.schedule` and `plan.simulate` read the child's remaining files and three-point makespan
+  through. `PARENT_EDGE_NOT_CONTRACT` flags boundary edges that are not interface-to-contract or
+  gate/integration fan-ins; child links that loop across lines are `CYCLE`. See
+  [docs/plan-of-plans.md](docs/plan-of-plans.md) (#154).
+- `plan.lint {project: true}` / `{lines: [...]}` lints every line's selected variant together:
+  `CROSS_LINE_FILE_OVERLAP` (an error when a claim is exclusive), `CROSS_LINE_DUPLICATE`,
+  `CROSS_LINE_PLACEHOLDER` and `CROSS_LINE_STATUS_CONTRADICTION` (#154).
+- `plan.refresh_evidence` records re-verified evidence for, or invalidates the evidence of, a
+  Complete deliverable: append-only, safe to retry, guarded by `expected_latest`
+  (`EVIDENCE_CONFLICT`). It reports the gates to re-run, and an invalidated candidate blocks its
+  gates until a refresh (#143).
+- `plan.accept` reports `changed`, `evidence_recorded`, the newest evidence identity before and
+  after, and a `next_action`; accepting a Complete deliverable still stores nothing and says so
+  (#143).
+- `CPM_REVIEW_PROVIDER=typesafe` configuration for Jev on TypeSafe's own API
+  (`TYPESAFE_JEV_API_KEY`, `TYPESAFE_API_KEY` or `CPM_TYPESAFE_KEY_FILE`; base
+  `https://api.typesafe.ai/`, override `CPM_TYPESAFE_ENDPOINT`), never falling back to OpenRouter.
+  Selecting the provider is not wired in yet (#149).
+- Lint rules for the December modelling issues, described with every other code in
+  [docs/lint.md](docs/lint.md): artifact references (`EDGE_ARTIFACT_UNRESOLVED`,
+  `COPIED_PRODUCER_ARTIFACT`, `BRANCH_BASE_EDGE`, `ID_ALLOCATION_EDGE`, `EDGE_NO_ARTIFACT_REF` under
+  strict, with an `edge_ref_coverage` summary) (#155); rooted, bounded claims (`WORK_WITHOUT_FILES`,
+  `OWNED_FILE_UNROOTED`, `OWNED_FILE_TEMPLATE`, `OVERBROAD_CLAIM`) (#156); shared files
+  (`FILE_HANDOVER_EDGE`, `MIXED_CLAIM_MODES`) (#157); manual items (`MERGE_MODELLED_AS_MANUAL`,
+  `MANUAL_OWNED_BY_EXECUTOR`, `DUPLICATE_DECISION`) (#158); fan-in and seams (`FAN_IN_CARAVAN`, also
+  reported by `plan.schedule` as `findings`, `CONTRACT_SEAM_UNPAIRED`, `CONTRACT_SEAM_UNCHECKED`,
+  `SEAM_SIDES_ORDERED`) (#163); `SF_EDGE` (#160); and `CONTRACT_UNREVIEWED` (#164).
+- `plan.lint` takes `strict` (also `CPM_STRICT_LINT=1`; `CPM_STRICT_EDGES=1` for edge references
+  alone) and lints against the project root. Fix-cycle deliverables (`metadata.fix_cycle_of`) are
+  exempt from `WAVE_TOO_SMALL` and `WORK_WAITS_ON_GATE` (#145).
+- Contract blast radius in `plan.lint` and `plan.status` (`contracts`: each contract's reopened
+  deliverables, dead seams and one-sided seams) (#164).
+
+### Changed
+
+- `LOCK_NOT_HELD` names the lease state (`no_lease`, `held_by_other`, `expired`) and the next call
+  (#143).
+- `EVIDENCE_REQUIRED` names the required identity fields and gives an example record,
+  `EVIDENCE_STALE` compares the values, and `plan.explain` shows a gate's `required_scope` and
+  `required_identity_fields`; [docs/evidence.md](docs/evidence.md) has a "Closing a gate" example
+  (#144).
+- Skills: design modules by volatility (not variability) with a protected core and
+  anti-corruption-layer edges, the front end as a first-order module driven by UX design, and
+  contract review as a deliverable; `examples/contracts-first-batch.json` shows that shape (#164).
+- Skills: modeling poka-yoke for plan authors. `deliverable-cpm` names the **contracts-first batch**
+  as the default template (both tiers, model routing by levelled float) with a lint-clean
+  `examples/contracts-first-batch.json`, and adds "Vet before you lint", "Modules and child plans"
+  and "Fan-out and fan-in" (contract split, seam checks, caravan-free fan-in). The graph must be a
+  DAG (iteration unrolled as `fix-wave-N` → `integration-wave-N+1`); every `consumes` names an
+  artifact the producer makes; work claims rooted, bounded files; shared files are append or region
+  claims, never edges; capacity limits stay in `plan.schedule`; merges a standing approval covers
+  are gates; optimize finds only defects the author already labelled. `cpm-plan`, `cpm-improve`
+  and `cpm-revise` carry the short form (#151, #154, #155, #156, #157, #158).
+- Skills: book-derived CPM rules. Prefer start-to-start or finish-to-finish plus a lag over
+  finish-to-start when that is the true relationship (#160); route work to slower or cheaper pools
+  by levelled **free** float minus queue delay and protect near-critical paths (#161); choose pools
+  for a target date by least-cost crashing (#162); and review the logic with the implementer before
+  `plan.sync`, justifying every edge by the artifact it consumes.
+
+### Fixed
+
+- `plan.optimize` and `plan.review` never generate a candidate that would make the deliverable
+  graph cyclic; merges are restricted to pairs with no other path between them, and review reports
+  a dropped proposal as `proposal_dropped: "cycle"` (#151).
+- Path-taking tools accept an absolute path that resolves inside the project root; outside it,
+  `INVALID_PATH` names the root and points to passing the plan inline with `graph` (#153).
+- A calendar pause inside a placed task counts in `calendar_wait_hours`, and its driving-chain link
+  reports `waited_on: "calendar"` (#152).
+- The npm launcher extracts the Windows `.zip` with .NET `ZipFile.ExtractToDirectory` instead of
+  `Expand-Archive`, which fails on current Windows PowerShell with "Cannot find an overload for
+  ExtractToDirectory".
+
+### Security
+
+- The OpenRouter key is only sent to openrouter.ai: a `CPM_JEV_ENDPOINT` on another host is
+  refused (#149).
+- chrono (unmaintained, RUSTSEC-2026-0543) is replaced by jiff. Times keep their exact text in
+  stores, plan responses and messages; the public time type is now `cpm_planner::time::UtcDateTime`
+  and durations are `jiff::SignedDuration` (#168).
+
+### Breaking (library API)
+
+- Library: the public time type is `cpm_planner::time::UtcDateTime` (was `chrono::DateTime<Utc>`) and
+  durations are `jiff::SignedDuration`; chrono is no longer a dependency (#168). Stored and wire text is
+  unchanged.
+- Library: `Prerequisite` gains a relationship `type` (`fs` | `ss` | `ff` | `sf`) and lead/lag; float
+  results gain `free_float`, `independent_float` and `interfering_float`; the planner tool surface adds
+  `plan.crash` and `plan.refresh_evidence` (thirty tools). Exhaustive matches and struct literals over
+  these types need updating (#160, #161, #162, #143).
+
 ## [0.8.0] - 2026-11-13
 
 ### Added
@@ -492,7 +604,8 @@ approximations. For the method, caveats and known limitations, see
 - Six-tool MCP surface: `plan.submit`, `plan.acquire_cohort`, `plan.heartbeat`,
   `plan.mark_status`, `plan.status`, and `plan.force_release`.
 
-[Unreleased]: https://github.com/praxec/cpm-planner/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/praxec/cpm-planner/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/praxec/cpm-planner/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/praxec/cpm-planner/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/praxec/cpm-planner/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/praxec/cpm-planner/compare/v0.6.0...v0.7.0

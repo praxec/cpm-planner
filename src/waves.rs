@@ -52,6 +52,33 @@ pub const BOUNDARY_REASON_KEY: &str = "boundary_reason";
 /// does not mean this deliverable runs one.
 pub const HEAVY_KEY: &str = "heavy";
 
+/// `metadata` key (#145): the gate whose failure list this fix-cycle
+/// deliverable consumes. Its wave is exempt from `WAVE_TOO_SMALL` and its
+/// wait on that gate from `WORK_WAITS_ON_GATE`.
+pub const FIX_CYCLE_KEY: &str = "fix_cycle_of";
+
+/// Whether `d` is a deliberate fix-cycle deliverable: it names the gate it
+/// fixes in [`FIX_CYCLE_KEY`] or says `fix cycle` in its boundary reason.
+pub fn is_fix_cycle(d: &Deliverable) -> bool {
+    d.metadata
+        .get(FIX_CYCLE_KEY)
+        .and_then(serde_json::Value::as_str)
+        .is_some()
+        || boundary_reason(d).is_some_and(|r| r.to_lowercase().contains("fix cycle"))
+}
+
+/// Whether `d`'s wait on `gate` is the fix cycle it declares.
+fn fixes_gate(d: &Deliverable, gate: &str) -> bool {
+    match d
+        .metadata
+        .get(FIX_CYCLE_KEY)
+        .and_then(serde_json::Value::as_str)
+    {
+        Some(named) => named == gate,
+        None => is_fix_cycle(d),
+    }
+}
+
 /// With several waves, a wave proving fewer work deliverables than this is
 /// `WAVE_TOO_SMALL`.
 pub const MIN_WAVE_DELIVERABLES: usize = 3;
@@ -468,11 +495,9 @@ pub(crate) fn wave_findings(graph: &PlanGraph, report: &WaveReport) -> Vec<LintF
             ));
         }
         // Work that waits on a gate's receipt stops coding for the whole run.
-        for dependent in graph
-            .deliverables
-            .iter()
-            .filter(|w| is_work(w) && prerequisite_ids(w).any(|p| p == d.id))
-        {
+        for dependent in graph.deliverables.iter().filter(|w| {
+            is_work(w) && prerequisite_ids(w).any(|p| p == d.id) && !fixes_gate(w, &d.id)
+        }) {
             out.push(finding(
                 "WORK_WAITS_ON_GATE",
                 Severity::Info,
@@ -515,7 +540,16 @@ pub(crate) fn wave_findings(graph: &PlanGraph, report: &WaveReport) -> Vec<LintF
             ));
         }
         for wave in &report.waves {
-            if wave.deliverables.len() < MIN_WAVE_DELIVERABLES {
+            let fix_cycle = wave
+                .boundary_reason
+                .as_deref()
+                .is_some_and(|r| r.to_lowercase().contains("fix cycle"))
+                || wave
+                    .deliverables
+                    .iter()
+                    .filter_map(|id| by_id.get(id.as_str()))
+                    .any(|d| is_fix_cycle(d));
+            if wave.deliverables.len() < MIN_WAVE_DELIVERABLES && !fix_cycle {
                 out.push(finding(
                     "WAVE_TOO_SMALL",
                     Severity::Warning,

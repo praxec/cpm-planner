@@ -10,7 +10,9 @@
 //! These types are the *algorithm's internal* data model. The wire model
 //! (the graph a caller submits) lives in [`crate::plan`].
 
+use crate::plan::Relation;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// Kind of task that can be planned.
 ///
@@ -96,7 +98,14 @@ pub struct Task {
     /// Minimum wait in hours between a dependency's finish and this task's
     /// start, keyed by dependency id. Absent means 0.
     #[serde(default)]
-    pub lag_by_dependency: std::collections::HashMap<String, f32>,
+    pub lag_by_dependency: HashMap<String, f32>,
+    /// Every precedence link to a dependency, keyed by dependency id, for
+    /// dependencies with any non-`fs` edge (#160). An entry here is
+    /// authoritative for that dependency and `lag_by_dependency` is ignored
+    /// for it; a dependency without an entry is one `fs` link with its
+    /// `lag_by_dependency` lag. Read both through [`Task::links`].
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub links_by_dependency: HashMap<String, Vec<DependencyLink>>,
     /// Current status.
     pub status: TaskStatus,
     /// Earliest start time (calculated by forward pass).
@@ -125,7 +134,8 @@ impl Default for Task {
             },
             effort_hours: 0.0,
             dependencies: Vec::new(),
-            lag_by_dependency: std::collections::HashMap::new(),
+            lag_by_dependency: HashMap::new(),
+            links_by_dependency: HashMap::new(),
             status: TaskStatus::Pending,
             earliest_start: 0.0,
             earliest_finish: 0.0,
@@ -162,11 +172,48 @@ impl Task {
         self
     }
 
+    /// The precedence links from this task to dependency `dep`: the entries
+    /// of `links_by_dependency` when present, else one `fs` link with the
+    /// `lag_by_dependency` lag (0 when absent).
+    pub fn links<'a>(&'a self, dep: &str) -> impl Iterator<Item = DependencyLink> + use<'a> {
+        let explicit = self.links_by_dependency.get(dep);
+        let implicit = explicit.is_none().then(|| DependencyLink {
+            relation: Relation::Fs,
+            lag_hours: self.lag_by_dependency.get(dep).copied().unwrap_or(0.0),
+        });
+        explicit.into_iter().flatten().copied().chain(implicit)
+    }
+
     /// Add an affected file.
     #[must_use]
     pub fn affects_file(mut self, file: impl Into<String>) -> Self {
         self.affected_files.push(file.into());
         self
+    }
+}
+
+/// One precedence link from a task to one of its dependencies (#160).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DependencyLink {
+    /// Which end of the dependency constrains which end of the task.
+    pub relation: Relation,
+    /// Lag of the relationship in hours; negative is a lead.
+    pub lag_hours: f32,
+}
+
+impl DependencyLink {
+    /// Earliest start this link allows a task of length `duration` whose
+    /// dependency starts at `pred_start` and finishes at `pred_finish`.
+    pub fn earliest_start(self, pred_start: f32, pred_finish: f32, duration: f32) -> f32 {
+        self.relation
+            .earliest_start(pred_start, pred_finish, self.lag_hours, duration)
+    }
+
+    /// Whether the link keeps the dependency's finish at or before the
+    /// task's finish (`fs` or `ff` with a non-negative lag), so the
+    /// dependency needs no direct edge to the project finish.
+    pub fn covers_finish(self) -> bool {
+        !self.relation.from_start() && self.lag_hours >= 0.0
     }
 }
 

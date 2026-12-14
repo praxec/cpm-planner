@@ -8,7 +8,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Duration, TimeZone, Utc};
 use cpm_planner::audit::MemoryAuditSink;
 use cpm_planner::earned_value::{BaselineMode, BaselineRequest, BaselineTaken};
 use cpm_planner::plan::{
@@ -17,18 +16,19 @@ use cpm_planner::plan::{
 };
 use cpm_planner::ports::Planner;
 use cpm_planner::server::TOOL_LINT;
+use cpm_planner::time::{SignedDuration, UtcDateTime};
 use cpm_planner::{BasicCpmPlanner, PlanServer};
 use rmcp::model::{CallToolRequestParams, JsonObject};
 use serde_json::{Value, json};
 
-fn t0() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 1, 5, 0, 0, 0).unwrap()
+fn t0() -> UtcDateTime {
+    UtcDateTime::from_ymd_hms(2026, 1, 5, 0, 0, 0).unwrap()
 }
 
 struct Fixture {
     planner: Arc<BasicCpmPlanner>,
     audit: Arc<MemoryAuditSink>,
-    now: Arc<Mutex<DateTime<Utc>>>,
+    now: Arc<Mutex<UtcDateTime>>,
 }
 
 impl Fixture {
@@ -51,7 +51,7 @@ impl Fixture {
         }
     }
 
-    fn set_now(&self, at: DateTime<Utc>) {
+    fn set_now(&self, at: UtcDateTime) {
         *self.now.lock().unwrap() = at;
     }
 
@@ -464,11 +464,11 @@ async fn lint_by_graph_never_reports_no_baseline() {
 async fn baseline_backfill_from_sets_the_baseline_start() {
     let f = Fixture::auto();
     let plan_id = f.plan().await;
-    // `plans.created_at_us` is the store's real `Utc::now`, so the valid
+    // `plans.created_at_us` is the store's real `UtcDateTime::now`, so the valid
     // backfill instant must be after submission; the fake clock then moves
     // past it so it is not "in the future".
-    let start = Utc::now() + Duration::seconds(1);
-    f.set_now(start + Duration::days(1));
+    let start = UtcDateTime::now() + SignedDuration::from_secs(1);
+    f.set_now(start + SignedDuration::from_hours(24));
     let outcome = f
         .planner
         .baseline(BaselineRequest::new(plan_id).with_backfill_from(start))
@@ -481,8 +481,8 @@ async fn baseline_backfill_from_sets_the_baseline_start() {
 async fn plan_ev_reports_a_backfilled_baseline_as_backfilled() {
     let f = Fixture::auto();
     let plan_id = f.plan().await;
-    let start = Utc::now() + Duration::seconds(1);
-    f.set_now(start + Duration::days(1));
+    let start = UtcDateTime::now() + SignedDuration::from_secs(1);
+    f.set_now(start + SignedDuration::from_hours(24));
     f.planner
         .baseline(BaselineRequest::new(plan_id.clone()).with_backfill_from(start))
         .await
@@ -497,7 +497,9 @@ async fn baseline_backfill_from_in_the_future_is_rejected() {
     let plan_id = f.plan().await;
     let err = f
         .planner
-        .baseline(BaselineRequest::new(plan_id).with_backfill_from(t0() + Duration::hours(1)))
+        .baseline(
+            BaselineRequest::new(plan_id).with_backfill_from(t0() + SignedDuration::from_hours(1)),
+        )
         .await
         .expect_err("future backfill must be refused");
     assert!(matches!(err, PlannerError::InvalidValue { .. }));
@@ -507,10 +509,12 @@ async fn baseline_backfill_from_in_the_future_is_rejected() {
 async fn baseline_backfill_from_before_the_plan_creation_is_rejected() {
     let f = Fixture::auto();
     let plan_id = f.plan().await;
-    f.set_now(t0() + Duration::days(1));
+    f.set_now(t0() + SignedDuration::from_hours(24));
     let err = f
         .planner
-        .baseline(BaselineRequest::new(plan_id).with_backfill_from(t0() - Duration::hours(1)))
+        .baseline(
+            BaselineRequest::new(plan_id).with_backfill_from(t0() - SignedDuration::from_hours(1)),
+        )
         .await
         .expect_err("backfill before creation must be refused");
     assert!(matches!(err, PlannerError::InvalidValue { .. }));

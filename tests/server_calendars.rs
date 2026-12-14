@@ -6,12 +6,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use cpm_planner::calendar::{CalendarSpec, ScheduleCalendar};
 use cpm_planner::monte_carlo::MonteCarloRequest;
 use cpm_planner::plan::PlanGraph;
 use cpm_planner::resource_schedule::ScheduleRequest;
 use cpm_planner::simulate::SimulateRequest;
+use cpm_planner::time::UtcDateTime;
 use cpm_planner::{BasicCpmPlanner, PlanServer};
 use rmcp::model::{CallToolRequestParams, ErrorCode, JsonObject};
 use serde_json::{Value, json};
@@ -20,10 +20,8 @@ use serde_json::{Value, json};
 const START: &str = "2026-11-13T19:00:00Z";
 const CLOCK: &str = "2026-11-16T14:00:00Z";
 
-fn instant(text: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(text)
-        .expect("rfc3339")
-        .with_timezone(&Utc)
+fn instant(text: &str) -> UtcDateTime {
+    text.parse::<UtcDateTime>().expect("rfc3339")
 }
 
 fn server() -> PlanServer {
@@ -108,6 +106,14 @@ fn schedule_calendar(start: &str) -> ScheduleCalendar {
 
 // ── plan.schedule ────────────────────────────────────────────────────────────
 
+/// `plan.schedule` adds `near_critical` (#161) to the library schedule.
+fn without_near_critical(mut resp: Value) -> Value {
+    resp.as_object_mut()
+        .expect("schedule object")
+        .remove("near_critical");
+    resp
+}
+
 #[tokio::test]
 async fn schedule_without_calendar_is_the_calendar_free_schedule() {
     let resp = ok(
@@ -119,7 +125,10 @@ async fn schedule_without_calendar_is_the_calendar_free_schedule() {
     let library =
         cpm_planner::resource_schedule::resource_schedule(&typed_graph(), &schedule_request())
             .expect("schedule");
-    assert_eq!(resp, serde_json::to_value(&library).unwrap());
+    assert_eq!(
+        without_near_critical(resp),
+        serde_json::to_value(&library).unwrap()
+    );
 }
 
 #[tokio::test]
@@ -155,7 +164,10 @@ async fn schedule_with_calendar_equals_the_library_calendar_schedule() {
         Some(&schedule_calendar(START)),
     )
     .expect("calendar schedule");
-    assert_eq!(resp, serde_json::to_value(&library).unwrap());
+    assert_eq!(
+        without_near_critical(resp),
+        serde_json::to_value(&library).unwrap()
+    );
 }
 
 #[tokio::test]
@@ -184,7 +196,10 @@ async fn schedule_calendar_start_defaults_to_the_planner_clock() {
         Some(&schedule_calendar(CLOCK)),
     )
     .expect("calendar schedule");
-    assert_eq!(resp, serde_json::to_value(&library).unwrap());
+    assert_eq!(
+        without_near_critical(resp),
+        serde_json::to_value(&library).unwrap()
+    );
 }
 
 #[tokio::test]
@@ -274,7 +289,10 @@ async fn simulate_without_calendar_is_the_calendar_free_simulation() {
     .await;
     let library =
         cpm_planner::simulate::simulate(&typed_graph(), &simulate_request()).expect("simulate");
-    assert_eq!(resp, serde_json::to_value(&library).unwrap());
+    assert_eq!(
+        without_near_critical(resp),
+        serde_json::to_value(&library).unwrap()
+    );
 }
 
 #[tokio::test]
@@ -292,7 +310,10 @@ async fn simulate_with_calendar_equals_the_library_calendar_simulation() {
         Some(&schedule_calendar(START)),
     )
     .expect("calendar simulate");
-    assert_eq!(resp, serde_json::to_value(&library).unwrap());
+    assert_eq!(
+        without_near_critical(resp),
+        serde_json::to_value(&library).unwrap()
+    );
 }
 
 #[tokio::test]

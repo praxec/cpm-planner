@@ -127,11 +127,76 @@ fn resolve_rejects_parent_traversal() {
     ));
 }
 
+fn invalid_path_reason<T: std::fmt::Debug>(r: Result<T, PlannerError>) -> String {
+    match r {
+        Err(PlannerError::InvalidPath { reason }) => reason,
+        other => panic!("expected INVALID_PATH, got {other:?}"),
+    }
+}
+
 #[test]
-fn resolve_rejects_absolute_path() {
+fn resolve_accepts_absolute_path_inside_root() {
     let (d, r) = root_with_git("abs");
     let abs = d.join(".cpm-planner/plans/a/b.json");
+    let f = r.resolve_plan_file(abs.to_str().unwrap()).unwrap();
+    assert_eq!(f.rel_path, ".cpm-planner/plans/a/b.json");
+}
+
+#[test]
+fn resolve_accepts_absolute_path_of_an_existing_plan_file() {
+    let (d, r) = root_with_git("absexisting");
+    std::fs::create_dir_all(d.join(".cpm-planner/plans/a")).unwrap();
+    std::fs::write(d.join(".cpm-planner/plans/a/b.json"), "{}").unwrap();
+    let abs = d.join(".cpm-planner/plans/a/b.json");
+    let f = r.resolve_plan_file(abs.to_str().unwrap()).unwrap();
+    assert_eq!((f.name.as_str(), f.variant.as_str()), ("a", "b"));
+}
+
+#[test]
+fn resolve_absolute_path_outside_root_names_the_root() {
+    let (_d, r) = root_with_git("absout");
+    let outside = tmp("absoutside");
+    let abs = outside.join(".cpm-planner/plans/a/b.json");
+    let reason = invalid_path_reason(r.resolve_plan_file(abs.to_str().unwrap()));
+    assert!(reason.contains(&format!(
+        "outside the project root '{}'",
+        r.root().display()
+    )));
+}
+
+#[test]
+fn resolve_absolute_path_outside_root_points_to_inline_graph() {
+    let (_d, r) = root_with_git("absgraph");
+    let outside = tmp("absgraphout");
+    let abs = outside.join("scratch.json");
+    let reason = invalid_path_reason(r.resolve_plan_file(abs.to_str().unwrap()));
+    assert!(reason.contains("pass the plan inline with \"graph\""));
+}
+
+#[test]
+fn resolve_absolute_path_inside_root_keeps_the_shape_rule() {
+    let (d, r) = root_with_git("absshape");
+    let abs = d.join("scratch/b.json");
     assert!(is_invalid_path(r.resolve_plan_file(abs.to_str().unwrap())));
+}
+
+#[cfg(unix)]
+#[test]
+fn resolve_rejects_absolute_path_through_symlink_escaping_root() {
+    let (d, r) = root_with_git("abssym");
+    let outside = tmp("abssymout");
+    std::fs::create_dir_all(d.join(".cpm-planner/plans")).unwrap();
+    std::os::unix::fs::symlink(&*outside, d.join(".cpm-planner/plans/evil")).unwrap();
+    let abs = d.join(".cpm-planner/plans/evil/x.json");
+    let reason = invalid_path_reason(r.resolve_plan_file(abs.to_str().unwrap()));
+    assert!(reason.contains("outside the project root"));
+}
+
+#[test]
+fn resolve_rejects_absolute_path_with_parent_traversal_out_of_root() {
+    let (d, r) = root_with_git("absdots");
+    let abs = format!("{}/../x/.cpm-planner/plans/a/b.json", d.display());
+    assert!(is_invalid_path(r.resolve_plan_file(&abs)));
 }
 
 #[cfg(unix)]
@@ -611,4 +676,75 @@ fn plan_file_over_8_mib_is_rejected() {
         matches!(&err, PlannerError::InvalidPath { reason } if reason == "plan file exceeds 8 MiB"),
         "got {err}"
     );
+}
+
+// ------------------------------------------- absolute paths through the tools (#153)
+
+mod absolute_paths_through_tools {
+    use std::sync::Arc;
+
+    use cpm_planner::project::ProjectRoot;
+    use cpm_planner::{BasicCpmPlanner, PlanServer};
+    use rmcp::model::{CallToolRequestParams, JsonObject};
+    use serde_json::{Value, json};
+
+    fn call(name: &str, args: Value) -> CallToolRequestParams {
+        let Value::Object(map) = args else {
+            panic!("call expects a JSON object");
+        };
+        let map: JsonObject = map;
+        CallToolRequestParams::new(name.to_string()).with_arguments(map)
+    }
+
+    /// A server rooted at a temp dir holding one plan file, and the plan
+    /// file's absolute path.
+    fn rooted_server() -> (tempfile::TempDir, PlanServer, String) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = ProjectRoot::from_path(dir.path()).expect("project root");
+        let plans = root.root().join(".cpm-planner/plans/cli");
+        std::fs::create_dir_all(&plans).expect("plans dir");
+        let graph = json!({ "deliverables": [
+            { "id": "a", "owned_files": ["a.rs"], "prerequisites": [],
+              "estimated_effort_hours": 2.0 }
+        ]});
+        std::fs::write(plans.join("main.json"), graph.to_string()).expect("plan file");
+        let abs = plans.join("main.json").to_string_lossy().into_owned();
+        let server = PlanServer::new(Arc::new(BasicCpmPlanner::new().with_project_root(root)));
+        (dir, server, abs)
+    }
+
+    #[tokio::test]
+    async fn plan_lint_accepts_an_absolute_path_inside_the_root() {
+        let (_dir, server, abs) = rooted_server();
+        let result = server
+            .dispatch_call(call("plan.lint", json!({ "path": abs })))
+            .await;
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn plan_optimize_accepts_an_absolute_path_inside_the_root() {
+        let (_dir, server, abs) = rooted_server();
+        let result = server
+            .dispatch_call(call("plan.optimize", json!({ "path": abs })))
+            .await;
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn plan_lint_of_a_path_outside_the_root_points_to_inline_graph() {
+        let (_dir, server, _abs) = rooted_server();
+        let outside = tempfile::tempdir().expect("outside");
+        let path = outside.path().join("scratch.json");
+        let err = server
+            .dispatch_call(call("plan.lint", json!({ "path": path.to_string_lossy() })))
+            .await
+            .unwrap_err();
+        assert!(
+            err.message.starts_with("INVALID_PATH: ")
+                && err.message.contains("pass the plan inline with \"graph\""),
+            "{}",
+            err.message
+        );
+    }
 }

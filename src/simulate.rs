@@ -1,7 +1,7 @@
 //! Read-only plan simulation: lint, CPM, optional resource leveling and Monte
 //! Carlo, and the scorecard, for a graph that is never persisted.
 
-use chrono::{DateTime, Utc};
+use crate::time::UtcDateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::calendar::{CalendarSpec, ScheduleCalendar};
@@ -32,7 +32,7 @@ pub struct SimulateRequest {
 pub struct SimulationResult {
     /// The plan start the calendar placement used; calendar runs only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start: Option<DateTime<Utc>>,
+    pub start: Option<UtcDateTime>,
     pub lint: LintReport,
     pub critical_path: Vec<String>,
     pub critical_path_hours: f32,

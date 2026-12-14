@@ -1,0 +1,106 @@
+{
+  "schema": "cpm-planner/explain/v1",
+  "as_of": "2026-03-02T10:31:00.999Z",
+  "plan": {
+    "plan_id": "plan_FIXTURE",
+    "name": "chrono",
+    "variant": "main",
+    "revision": 1
+  },
+  "deliverable": {
+    "id": "polish",
+    "title": "polish",
+    "status": "in_progress",
+    "kind": "work",
+    "owner": "agent",
+    "critical": true,
+    "float": 0.0,
+    "state": "leased",
+    "lease": {
+      "caller_id": "w1",
+      "expires_at": "2026-03-02T10:41:00.999Z",
+      "expired": false
+    },
+    "attempt_count": 1,
+    "failure_count": 0,
+    "lapse_count": 0,
+    "unlocks": [],
+    "unlocks_omitted": 0,
+    "feeds_milestones": [],
+    "feeds_milestones_omitted": 0,
+    "critical_path_impact": "On the critical path: each hour it slips moves the plan finish by an hour."
+  },
+  "next_work": {
+    "ready_critical": {
+      "total": 0,
+      "omitted": 0,
+      "items": []
+    },
+    "ready_slack": {
+      "total": 3,
+      "omitted": 0,
+      "items": [
+        {
+          "id": "docs",
+          "title": "docs",
+          "status": "ready",
+          "kind": "work",
+          "owner": "agent",
+          "float": 0.5,
+          "action": "acquire"
+        },
+        {
+          "id": "regression",
+          "title": "regression",
+          "status": "ready",
+          "kind": "gate",
+          "owner": "owner",
+          "float": 0.5,
+          "action": "accept",
+          "required_scope": "gate",
+          "required_identity_fields": [
+            "tree",
+            "dependency_lock",
+            "toolchain",
+            "test_contract",
+            "environment"
+          ]
+        },
+        {
+          "id": "signoff",
+          "title": "signoff",
+          "status": "ready",
+          "kind": "manual",
+          "owner": "owner",
+          "float": 3.0,
+          "action": "accept"
+        }
+      ]
+    },
+    "blocked_dependency": {
+      "total": 0,
+      "omitted": 0,
+      "items": []
+    },
+    "blocked_manual": {
+      "total": 0,
+      "omitted": 0,
+      "items": []
+    },
+    "blocked_external": {
+      "total": 0,
+      "omitted": 0,
+      "items": []
+    },
+    "blocked_gate": {
+      "total": 0,
+      "omitted": 0,
+      "items": []
+    },
+    "file_conflicting": {
+      "total": 0,
+      "omitted": 0,
+      "items": []
+    }
+  }
+}

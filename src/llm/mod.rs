@@ -1,14 +1,18 @@
-//! OpenRouter / Jev configuration and the [`JudgmentModel`] seam (P6, #26).
+//! OpenRouter / TypeSafe Jev configuration and the [`JudgmentModel`] seam
+//! (P6, #26; TypeSafe-direct #149).
 //!
 //! [`LlmConfig::from_env`] reads the OpenRouter key and the Jev / generative
-//! model settings. `Ok(None)` means "no key configured": callers report
-//! `review_unavailable` rather than silently falling back.
+//! model settings (the `direct` provider). [`LlmConfig::typesafe_from_env`]
+//! reads the TypeSafe key for `CPM_REVIEW_PROVIDER=typesafe`, which calls
+//! TypeSafe's own API and never reads or sends the OpenRouter key. `Ok(None)`
+//! means "no key configured": callers report `review_unavailable` rather
+//! than silently falling back to another provider.
 //!
 //! [`JudgmentModel`] is the one async seam `plan.review` depends on, so the
 //! review logic is testable with a fake. [`jev::JevJudge`] implements it with
-//! `rig-typesafeai` pointed at OpenRouter's System One endpoint, and
-//! [`openrouter::chat_client`] builds the rig-core OpenRouter chat client for
-//! future headless use.
+//! `rig-typesafeai` pointed at OpenRouter's System One endpoint or at
+//! TypeSafe's, and [`openrouter::chat_client`] builds the rig-core OpenRouter
+//! chat client for future headless use.
 //!
 //! # Key hygiene
 //!
@@ -41,11 +45,37 @@ pub const JEV_ENDPOINT_ENV: &str = "CPM_JEV_ENDPOINT";
 pub const LLM_TIMEOUT_ENV: &str = "CPM_LLM_TIMEOUT_SECS";
 /// Environment variable naming the generative (chat) model.
 pub const LLM_MODEL_ENV: &str = "CPM_LLM_MODEL";
+/// TypeSafe key for Jev, read first by `CPM_REVIEW_PROVIDER=typesafe`.
+pub const TYPESAFE_JEV_API_KEY_ENV: &str = "TYPESAFE_JEV_API_KEY";
+/// General TypeSafe key, read when [`TYPESAFE_JEV_API_KEY_ENV`] is unset.
+pub const TYPESAFE_API_KEY_ENV: &str = "TYPESAFE_API_KEY";
+/// Environment variable naming a file that holds the TypeSafe key.
+pub const TYPESAFE_KEY_FILE_ENV: &str = "CPM_TYPESAFE_KEY_FILE";
+/// Environment variable overriding the TypeSafe API base URL.
+pub const TYPESAFE_ENDPOINT_ENV: &str = "CPM_TYPESAFE_ENDPOINT";
 
 /// Default Jev model on OpenRouter.
 pub const DEFAULT_JEV_MODEL: &str = "typesafe/jev-1.13";
 /// Default Jev endpoint: OpenRouter's System One route.
 pub const DEFAULT_JEV_ENDPOINT: &str = "https://openrouter.ai/api/v1/systemone";
+/// The only host (and its subdomains) the OpenRouter key is ever sent to.
+pub const OPENROUTER_HOST: &str = "openrouter.ai";
+/// Default TypeSafe API base URL.
+pub const DEFAULT_TYPESAFE_BASE_URL: &str = "https://api.typesafe.ai/";
+/// Jev's route under the TypeSafe base URL (`POST /v1/systemone`, as
+/// `rig-typesafeai`'s `JevConfig` sends it).
+pub const TYPESAFE_JEV_ROUTE: &str = "v1/systemone";
+/// Default Jev model on TypeSafe's API (`rig-typesafeai`'s own default).
+pub const DEFAULT_TYPESAFE_JEV_MODEL: &str = "jev-latest";
+/// The `provider` a review answered by OpenRouter reports.
+pub const PROVIDER_DIRECT: &str = "direct";
+/// The `provider` a review answered by TypeSafe's API reports.
+pub const PROVIDER_TYPESAFE: &str = "typesafe";
+/// `review_unavailable` reason for `CPM_REVIEW_PROVIDER=typesafe` without a
+/// TypeSafe key.
+pub const TYPESAFE_NO_KEY_REASON: &str = "no TypeSafe key configured: set TYPESAFE_JEV_API_KEY, \
+     TYPESAFE_API_KEY or CPM_TYPESAFE_KEY_FILE (CPM_REVIEW_PROVIDER=typesafe never falls back to \
+     OpenRouter)";
 /// Longest accepted [`JEV_MODEL_ENV`] value, in chars.
 pub const MAX_MODEL_ID_CHARS: usize = 128;
 /// Longest provider-reported model id kept in a review, in chars.
@@ -66,8 +96,8 @@ pub const MAX_KEY_FILE_BYTES: u64 = 4096;
 /// Shortest key prefix treated as a leak when it ends a truncated excerpt.
 const MIN_KEY_FRAGMENT_CHARS: usize = 8;
 
-/// The OpenRouter key. `Debug` is redacted; there is deliberately no
-/// `Display` or `Serialize`.
+/// The provider key (OpenRouter's or TypeSafe's). `Debug` is redacted;
+/// there is deliberately no `Display` or `Serialize`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ApiKey(String);
 
@@ -157,6 +187,28 @@ pub enum ConfigError {
     /// provider as `disabled` without matching message text.
     #[error("CPM_REVIEW_PROVIDER: {UNKNOWN_REVIEW_PROVIDER_REASON}")]
     UnknownReviewProvider,
+    /// `CPM_JEV_ENDPOINT` names a host other than OpenRouter's, which would
+    /// receive the OpenRouter key. The value is not kept.
+    #[error(
+        "{JEV_ENDPOINT_ENV} must be an {OPENROUTER_HOST} URL: the OpenRouter key is never sent \
+         to another host; for TypeSafe's own API set CPM_REVIEW_PROVIDER=typesafe"
+    )]
+    ForeignJevEndpoint,
+    /// `CPM_TYPESAFE_ENDPOINT` is not an acceptable URL. The value is not
+    /// echoed.
+    #[error(
+        "{TYPESAFE_ENDPOINT_ENV} must be an https:// URL (http:// only for a loopback host) \
+         without credentials: {reason}"
+    )]
+    InvalidTypesafeEndpoint { reason: String },
+    /// `CPM_TYPESAFE_KEY_FILE` cannot be used as a key file. The path is not
+    /// kept.
+    #[error("{TYPESAFE_KEY_FILE_ENV}: key file cannot be read: {reason}")]
+    TypesafeKeyFile { reason: String },
+    /// The TypeSafe key file was read but deliberately ignored. The path is
+    /// not kept.
+    #[error("{TYPESAFE_KEY_FILE_ENV}: key file ignored: {reason}")]
+    TypesafeKeyFileIgnored { reason: KeyFileIgnoredReason },
 }
 
 /// Why an unknown `CPM_REVIEW_PROVIDER` value is refused.
@@ -188,6 +240,19 @@ impl ConfigError {
             Self::UnknownReviewProvider => {
                 format!("review provider invalid: {UNKNOWN_REVIEW_PROVIDER_REASON}")
             }
+            Self::ForeignJevEndpoint => format!(
+                "{JEV_ENDPOINT_ENV} refused: the OpenRouter key is only sent to \
+                 {OPENROUTER_HOST}; set CPM_REVIEW_PROVIDER=typesafe for TypeSafe's API"
+            ),
+            Self::InvalidTypesafeEndpoint { reason } => {
+                format!("{TYPESAFE_ENDPOINT_ENV} invalid: {reason}")
+            }
+            Self::TypesafeKeyFile { reason } => {
+                format!("key file unreadable: {reason} ({TYPESAFE_KEY_FILE_ENV})")
+            }
+            Self::TypesafeKeyFileIgnored { reason } => {
+                format!("key file ignored: {reason} ({TYPESAFE_KEY_FILE_ENV})")
+            }
         }
     }
 }
@@ -210,14 +275,16 @@ impl fmt::Display for KeyFileIgnoredReason {
     }
 }
 
-/// OpenRouter / Jev settings. Only constructed when a key is configured.
-#[derive(Clone, Debug)]
+/// Jev settings for one provider (OpenRouter, the `direct` default, or
+/// TypeSafe's own API). Only constructed when a key is configured.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LlmConfig {
     api_key: ApiKey,
     jev_model: String,
     jev_endpoint: String,
     timeout: Duration,
     llm_model: String,
+    provider: &'static str,
 }
 
 impl LlmConfig {
@@ -229,7 +296,72 @@ impl LlmConfig {
             jev_endpoint: DEFAULT_JEV_ENDPOINT.to_string(),
             timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
             llm_model: DEFAULT_LLM_MODEL.to_string(),
+            provider: PROVIDER_DIRECT,
         }
+    }
+
+    /// TypeSafe-direct settings for `api_key`: Jev's default TypeSafe model
+    /// at [`DEFAULT_TYPESAFE_BASE_URL`]'s System One route.
+    pub fn typesafe(api_key: impl Into<String>) -> Self {
+        Self {
+            jev_model: DEFAULT_TYPESAFE_JEV_MODEL.to_string(),
+            jev_endpoint: format!("{DEFAULT_TYPESAFE_BASE_URL}{TYPESAFE_JEV_ROUTE}"),
+            provider: PROVIDER_TYPESAFE,
+            ..Self::new(api_key)
+        }
+    }
+
+    /// [`Self::typesafe_from_lookup`] over the process environment.
+    pub fn typesafe_from_env() -> Result<Option<Self>, ConfigError> {
+        Self::typesafe_from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// The `CPM_REVIEW_PROVIDER=typesafe` settings. `Ok(None)` = no TypeSafe
+    /// key ([`TYPESAFE_NO_KEY_REASON`]); the OpenRouter key variables are
+    /// never read, so there is no fallback to OpenRouter.
+    ///
+    /// The key comes from `TYPESAFE_JEV_API_KEY`, else `TYPESAFE_API_KEY`,
+    /// else the file named by `CPM_TYPESAFE_KEY_FILE` (same rules as the
+    /// OpenRouter key file). The base URL is `CPM_TYPESAFE_ENDPOINT` (same
+    /// URL rules as `CPM_JEV_ENDPOINT`), default
+    /// [`DEFAULT_TYPESAFE_BASE_URL`], with [`TYPESAFE_JEV_ROUTE`] appended
+    /// unless it already ends with it. `CPM_JEV_MODEL` and
+    /// `CPM_LLM_TIMEOUT_SECS` apply; `CPM_JEV_ENDPOINT` does not.
+    pub fn typesafe_from_lookup(
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<Self>, ConfigError> {
+        let non_blank = |name: &str| lookup(name).filter(|v| !v.trim().is_empty());
+        let key = match non_blank(TYPESAFE_JEV_API_KEY_ENV)
+            .or_else(|| non_blank(TYPESAFE_API_KEY_ENV))
+        {
+            Some(key) => Some(key.trim().to_string()),
+            None => match non_blank(TYPESAFE_KEY_FILE_ENV) {
+                Some(path) => read_key_file(Path::new(path.trim())).map_err(|e| match e {
+                    KeyFileError::Unreadable(reason) => ConfigError::TypesafeKeyFile { reason },
+                    KeyFileError::Ignored(reason) => ConfigError::TypesafeKeyFileIgnored { reason },
+                })?,
+                None => None,
+            },
+        };
+        let timeout = match non_blank(LLM_TIMEOUT_ENV) {
+            Some(raw) => parse_timeout(&raw)?,
+            None => Duration::from_secs(DEFAULT_TIMEOUT_SECS),
+        };
+        let endpoint = typesafe_endpoint(
+            non_blank(TYPESAFE_ENDPOINT_ENV)
+                .as_deref()
+                .map_or(DEFAULT_TYPESAFE_BASE_URL, str::trim),
+        )?;
+        let Some(key) = key else {
+            return Ok(None);
+        };
+        let mut config = Self::typesafe(key)
+            .with_jev_endpoint(endpoint)
+            .with_timeout(timeout);
+        if let Some(model) = non_blank(JEV_MODEL_ENV) {
+            config.jev_model = parse_model(model.trim(), &config.api_key)?;
+        }
+        Ok(Some(config))
     }
 
     /// Read the process environment. `Ok(None)` = no key configured.
@@ -244,7 +376,9 @@ impl LlmConfig {
     /// or empty key file is [`ConfigError::KeyFileIgnored`] (not logged here:
     /// the caller logs it once).
     /// A blank env key counts as absent. The endpoint is validated here:
-    /// https, or http to a loopback host, with no credentials.
+    /// https, or http to a loopback host, with no credentials, and its host
+    /// must be [`OPENROUTER_HOST`] or a subdomain: the OpenRouter key never
+    /// goes to another host ([`ConfigError::ForeignJevEndpoint`]).
     pub fn from_lookup(
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<Option<Self>, ConfigError> {
@@ -253,7 +387,10 @@ impl LlmConfig {
         let key = match non_blank(OPENROUTER_API_KEY_ENV) {
             Some(key) => Some(key.trim().to_string()),
             None => match non_blank(OPENROUTER_KEY_FILE_ENV) {
-                Some(path) => read_key_file(Path::new(path.trim()))?,
+                Some(path) => read_key_file(Path::new(path.trim())).map_err(|e| match e {
+                    KeyFileError::Unreadable(reason) => ConfigError::KeyFile { reason },
+                    KeyFileError::Ignored(reason) => ConfigError::KeyFileIgnored { reason },
+                })?,
                 None => None,
             },
         };
@@ -263,7 +400,7 @@ impl LlmConfig {
             None => Duration::from_secs(DEFAULT_TIMEOUT_SECS),
         };
         let jev_endpoint = match non_blank(JEV_ENDPOINT_ENV) {
-            Some(raw) => parse_endpoint(raw.trim())?,
+            Some(raw) => openrouter_endpoint(raw.trim())?,
             None => DEFAULT_JEV_ENDPOINT.to_string(),
         };
         let Some(key) = key else {
@@ -302,9 +439,15 @@ impl LlmConfig {
         self
     }
 
-    /// The OpenRouter key (redacted `Debug`).
+    /// The provider key (redacted `Debug`).
     pub fn api_key(&self) -> &ApiKey {
         &self.api_key
+    }
+
+    /// The review provider these settings stand for: [`PROVIDER_DIRECT`]
+    /// (OpenRouter) or [`PROVIDER_TYPESAFE`].
+    pub fn review_provider(&self) -> &'static str {
+        self.provider
     }
 
     /// The Jev model id.
@@ -356,7 +499,7 @@ fn parse_model(raw: &str, key: &ApiKey) -> Result<String, ConfigError> {
         return invalid("may only contain A-Z a-z 0-9 . _ : / -");
     }
     if !key.expose().is_empty() && raw.contains(key.expose()) {
-        return invalid("must not contain the OpenRouter key");
+        return invalid("must not contain the API key");
     }
     Ok(raw.to_string())
 }
@@ -382,39 +525,80 @@ fn frontier_vendor(model: &str) -> Option<&'static str> {
         .find(|prefix| model.starts_with(prefix))
 }
 
-fn parse_endpoint(raw: &str) -> Result<String, ConfigError> {
-    let invalid = |reason: &str| ConfigError::InvalidEndpoint {
-        reason: reason.to_string(),
-    };
+/// Validate a `CPM_JEV_ENDPOINT` value: [`parse_endpoint`]'s URL rules,
+/// and a host that is [`OPENROUTER_HOST`] or one of its subdomains.
+fn openrouter_endpoint(raw: &str) -> Result<String, ConfigError> {
+    let url = parse_endpoint(raw).map_err(|reason| ConfigError::InvalidEndpoint { reason })?;
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    let host = host.trim_end_matches('.');
+    if host == OPENROUTER_HOST || host.ends_with(&format!(".{OPENROUTER_HOST}")) {
+        Ok(raw.to_string())
+    } else {
+        Err(ConfigError::ForeignJevEndpoint)
+    }
+}
+
+/// The complete TypeSafe Jev endpoint for the base URL `raw`
+/// ([`parse_endpoint`]'s rules): `raw` itself when its path already ends
+/// with [`TYPESAFE_JEV_ROUTE`], else `raw` joined with that route.
+fn typesafe_endpoint(raw: &str) -> Result<String, ConfigError> {
+    let invalid = |reason: String| ConfigError::InvalidTypesafeEndpoint { reason };
+    let mut url = parse_endpoint(raw).map_err(invalid)?;
+    if url
+        .path()
+        .trim_end_matches('/')
+        .ends_with(TYPESAFE_JEV_ROUTE)
+    {
+        return Ok(raw.to_string());
+    }
+    if !url.path().ends_with('/') {
+        let path = format!("{}/", url.path());
+        url.set_path(&path);
+    }
+    url.join(TYPESAFE_JEV_ROUTE)
+        .map(String::from)
+        .map_err(|e| invalid(e.to_string()))
+}
+
+/// An https URL, or http to a loopback host, with no credentials. The
+/// error is a reason that never echoes the input.
+fn parse_endpoint(raw: &str) -> Result<url::Url, String> {
     // url's ParseError messages are generic ("invalid port number") and
     // never echo the input.
-    let url = url::Url::parse(raw).map_err(|e| invalid(&e.to_string()))?;
+    let url = url::Url::parse(raw).map_err(|e| e.to_string())?;
     if !url.username().is_empty() || url.password().is_some() {
-        return Err(invalid("credentials in the URL are not allowed"));
+        return Err("credentials in the URL are not allowed".to_string());
     }
     let loopback = match url.host() {
         Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => return Err(invalid("missing host")),
+        None => return Err("missing host".to_string()),
     };
     match url.scheme() {
-        "https" => Ok(raw.to_string()),
-        "http" if loopback => Ok(raw.to_string()),
-        "http" => Err(invalid("http:// is only allowed for a loopback host")),
-        _ => Err(invalid("unsupported scheme")),
+        "https" => Ok(url),
+        "http" if loopback => Ok(url),
+        "http" => Err("http:// is only allowed for a loopback host".to_string()),
+        _ => Err("unsupported scheme".to_string()),
     }
+}
+
+/// Why a key file cannot supply a key; mapped to the provider's own
+/// [`ConfigError`] variant so the message names the right variable.
+enum KeyFileError {
+    Unreadable(String),
+    Ignored(KeyFileIgnoredReason),
 }
 
 /// Read and trim the key file. It must be a regular file of at most
 /// [`MAX_KEY_FILE_BYTES`]; a world-readable (unix) or empty file is
-/// [`ConfigError::KeyFileIgnored`]. Nothing is logged here (the caller logs
-/// the error once); errors carry neither the path nor the key.
-fn read_key_file(path: &Path) -> Result<Option<String>, ConfigError> {
+/// ignored. Nothing is logged here (the caller logs the error once); errors
+/// carry neither the path nor the key.
+fn read_key_file(path: &Path) -> Result<Option<String>, KeyFileError> {
     use std::io::Read;
-    let key_file_error = |reason: String| ConfigError::KeyFile { reason };
+    let key_file_error = KeyFileError::Unreadable;
     let io_error = |e: std::io::Error| key_file_error(e.kind().to_string());
-    let ignored = |reason: KeyFileIgnoredReason| ConfigError::KeyFileIgnored { reason };
+    let ignored = KeyFileError::Ignored;
 
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -578,8 +762,9 @@ pub trait JudgmentModel: Send + Sync {
     }
 
     /// The review provider this judge stands for, recorded in every review
-    /// it answers: `direct` (this process calls the model; the default) or
-    /// `command` (an operator-supplied adapter answers).
+    /// it answers: `direct` (this process calls OpenRouter; the default),
+    /// `typesafe` (this process calls TypeSafe's API) or `command` (an
+    /// operator-supplied adapter answers).
     fn provider(&self) -> &'static str {
         "direct"
     }

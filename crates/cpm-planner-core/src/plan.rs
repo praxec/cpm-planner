@@ -15,7 +15,7 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use crate::time::UtcDateTime;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -102,6 +102,80 @@ pub enum PrerequisiteKind {
     Interface,
 }
 
+/// Precedence relationship of an edge (precedence diagramming): which end
+/// of the prerequisite constrains which end of the dependent. `lag_hours`
+/// applies to the relationship and may be negative (a lead).
+///
+/// - `fs` (default): the dependent starts after the prerequisite finishes.
+/// - `ss`: the dependent starts after the prerequisite starts.
+/// - `ff`: the dependent finishes after the prerequisite finishes.
+/// - `sf`: the dependent finishes after the prerequisite starts (rare).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Relation {
+    #[default]
+    Fs,
+    Ss,
+    Ff,
+    Sf,
+}
+
+impl Relation {
+    /// Wire name: `fs`, `ss`, `ff` or `sf`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fs => "fs",
+            Self::Ss => "ss",
+            Self::Ff => "ff",
+            Self::Sf => "sf",
+        }
+    }
+
+    /// Whether the prerequisite's *start* (not its finish) is the
+    /// constraining end (`ss`, `sf`).
+    pub fn from_start(self) -> bool {
+        matches!(self, Self::Ss | Self::Sf)
+    }
+
+    /// Whether the dependent's *finish* (not its start) is the constrained
+    /// end (`ff`, `sf`).
+    pub fn to_finish(self) -> bool {
+        matches!(self, Self::Ff | Self::Sf)
+    }
+
+    /// Earliest start of a dependent of length `duration` allowed by this
+    /// relationship to a prerequisite that starts at `pred_start` and
+    /// finishes at `pred_finish`, with `lag` (negative = lead). Not clamped
+    /// at the project start; callers take the max over edges and zero.
+    pub fn earliest_start(self, pred_start: f32, pred_finish: f32, lag: f32, duration: f32) -> f32 {
+        let anchor = if self.from_start() {
+            pred_start
+        } else {
+            pred_finish
+        };
+        if self.to_finish() {
+            anchor + lag - duration
+        } else {
+            anchor + lag
+        }
+    }
+}
+
+/// Structured reference to what a dependent consumes from its prerequisite
+/// (#155). At least one field is set. `path` must glob-match one of the
+/// producer's `owned_files`; `symbol` must appear in the producer's contract
+/// text or owned files; `decision` names a manual/decision deliverable.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactRef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+}
+
 /// A prerequisite edge. Wire: a bare id string, or an object.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -115,6 +189,12 @@ pub enum Prerequisite {
         kind: Option<PrerequisiteKind>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lag_hours: Option<f32>,
+        /// Precedence relationship; absent means `fs`.
+        #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+        relation: Option<Relation>,
+        /// Structured reference to the consumed artifact (#155).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        artifact_ref: Option<ArtifactRef>,
     },
 }
 
@@ -142,12 +222,29 @@ impl Prerequisite {
         }
     }
 
-    /// Hours between the prerequisite finishing and the dependent starting;
-    /// `0.0` when absent.
+    /// Lag of the relationship in hours (negative = lead); `0.0` when
+    /// absent. For the default `fs` relationship it is the wait between the
+    /// prerequisite finishing and the dependent starting.
     pub fn lag_hours(&self) -> f32 {
         match self {
             Self::Id(_) => 0.0,
             Self::Edge { lag_hours, .. } => lag_hours.unwrap_or(0.0),
+        }
+    }
+
+    /// Precedence relationship; [`Relation::Fs`] when absent.
+    pub fn relation(&self) -> Relation {
+        match self {
+            Self::Id(_) => Relation::Fs,
+            Self::Edge { relation, .. } => relation.unwrap_or_default(),
+        }
+    }
+
+    /// Structured artifact reference, if stated.
+    pub fn artifact_ref(&self) -> Option<&ArtifactRef> {
+        match self {
+            Self::Id(_) => None,
+            Self::Edge { artifact_ref, .. } => artifact_ref.as_ref(),
         }
     }
 }
@@ -185,6 +282,11 @@ pub enum OwnedFile {
         path: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<FileMode>,
+        /// Named region of a shared file (#157), only with `mode: append`.
+        /// Append claims on one path co-lease; two claims naming the same
+        /// region must be ordered by prerequisites, like exclusive claims.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        region: Option<String>,
     },
 }
 
@@ -202,6 +304,8 @@ struct OwnedClaimWire {
     path: PathBuf,
     #[serde(default)]
     mode: Option<FileMode>,
+    #[serde(default)]
+    region: Option<String>,
 }
 
 impl From<OwnedFileWire> for OwnedFile {
@@ -211,6 +315,7 @@ impl From<OwnedFileWire> for OwnedFile {
             OwnedFileWire::Claim(c) => Self::Claim {
                 path: c.path,
                 mode: c.mode,
+                region: c.region,
             },
         }
     }
@@ -228,6 +333,23 @@ impl OwnedFile {
             Self::Path(_) => FileMode::Exclusive,
             Self::Claim { mode, .. } => mode.unwrap_or_default(),
         }
+    }
+
+    /// Named region of an append claim, if any.
+    pub fn region(&self) -> Option<&str> {
+        match self {
+            Self::Path(_) => None,
+            Self::Claim { region, .. } => region.as_deref(),
+        }
+    }
+
+    /// Whether two claims on the same path may be held at once without an
+    /// ordering between their deliverables: both append, and not naming the
+    /// same region.
+    pub fn co_claimable(&self, other: &OwnedFile) -> bool {
+        self.mode() == FileMode::Append
+            && other.mode() == FileMode::Append
+            && !matches!((self.region(), other.region()), (Some(a), Some(b)) if a == b)
     }
 }
 
@@ -450,6 +572,18 @@ pub struct ScheduleRow {
     /// True for the synthetic [`START_ID`] / [`FINISH_ID`] endpoint rows.
     #[serde(default)]
     pub synthetic: bool,
+    /// Hours the deliverable can slip without delaying any successor's
+    /// earliest dates or the project finish (#161).
+    #[serde(default)]
+    pub free_float: f32,
+    /// Free float left when every predecessor finishes as late as it may
+    /// (at least 0).
+    #[serde(default)]
+    pub independent_float: f32,
+    /// `float - free_float`: the part of total float shared with
+    /// successors.
+    #[serde(default)]
+    pub interfering_float: f32,
 }
 
 /// Errors returned by `cpm_planner::ports::Planner` methods.
@@ -473,10 +607,20 @@ pub enum PlannerError {
     /// The caller invoked an operation that requires holding a lock
     /// (`mark_status`, `heartbeat`) but the lock is held by someone else,
     /// or no lock exists at all.
-    #[error("LOCK_NOT_HELD: caller {caller_id} does not hold lock on {deliverable_id}")]
+    ///
+    /// `lease` says which: `no_lease` (nobody holds one), `held_by_other`
+    /// (a live lease of another caller, named with its expiry) or `expired`
+    /// (a lapsed lease). `next_action` is the one call that moves the
+    /// deliverable on from here.
+    #[error(
+        "LOCK_NOT_HELD: caller {caller_id} does not hold lock on {deliverable_id} ({lease}); \
+         next: {next_action}"
+    )]
     LockNotHeld {
         caller_id: String,
         deliverable_id: String,
+        lease: String,
+        next_action: String,
     },
 
     /// The lock the caller is referencing has passed its TTL. The Planner
@@ -484,7 +628,7 @@ pub enum PlannerError {
     #[error("LOCK_EXPIRED: lock on {deliverable_id} expired at {expired_at}")]
     LockExpired {
         deliverable_id: String,
-        expired_at: DateTime<Utc>,
+        expired_at: UtcDateTime,
     },
 
     /// `acquire_cohort` discovered that the candidate deliverable's
@@ -644,26 +788,48 @@ pub enum PlannerError {
     /// A closing call on a deliverable with a declared evidence scope (or a
     /// gate whose candidate holds an identity) carried no record of an
     /// allowed scope, and none is stored for the current definition.
+    ///
+    /// `hint` names what such a record is: its required identity fields and
+    /// a one-line example.
     #[error(
         "EVIDENCE_REQUIRED: deliverable '{deliverable_id}' must be closed with a {scope} \
-         evidence record"
+         evidence record; {hint}"
     )]
     EvidenceRequired {
         deliverable_id: String,
         scope: String,
+        hint: String,
     },
 
     /// A gate's closing record is not current against the newest identity
     /// recorded on its `metadata.candidate`.
+    /// `changed` is `["invalidated"]` when the candidate's newest evidence
+    /// was invalidated. `detail` compares the recorded and candidate values
+    /// and names the next action.
     #[error(
         "EVIDENCE_STALE: deliverable '{deliverable_id}': its evidence does not match candidate \
-         '{candidate}' on: {fields}",
+         '{candidate}' on: {fields}; {detail}",
         fields = changed.join(", ")
     )]
     EvidenceStale {
         deliverable_id: String,
         candidate: String,
         changed: Vec<String>,
+        detail: String,
+    },
+
+    /// `plan.refresh_evidence` carried an `expected_latest` that is not the
+    /// deliverable's newest evidence identity: another refresh won. `latest`
+    /// is the current digest (`none` when there is none).
+    #[error(
+        "EVIDENCE_CONFLICT: deliverable '{deliverable_id}': expected_latest {expected} but its \
+         newest evidence identity is {latest}; next: {next_action}"
+    )]
+    EvidenceConflict {
+        deliverable_id: String,
+        expected: String,
+        latest: String,
+        next_action: String,
     },
 
     /// A request carried a value that is well-typed but out of range for
@@ -686,6 +852,19 @@ pub enum PlannerError {
          CPM_BASELINE_MODE=refuse; take one with plan.baseline"
     )]
     BaselineRequired { plan_id: String },
+
+    /// `mark_status` or `accept` targeted a child plan node
+    /// (`metadata.child_plan`, #154), whose status is derived from its child
+    /// line and cannot be set directly.
+    #[error(
+        "CHILD_PLAN_DERIVED: deliverable {deliverable_id} in plan {plan_id} stands for plan \
+         line '{line}'; its status is derived from that line and cannot be set directly"
+    )]
+    ChildPlanDerived {
+        plan_id: String,
+        deliverable_id: String,
+        line: String,
+    },
 
     /// Catch-all for backend failures (DB unavailable, serialization
     /// errors against the persistence layer, etc.). Wraps the underlying
@@ -763,5 +942,45 @@ mod tests {
         let back: DeliverableStatus = serde_json::from_value(json)?;
         assert_eq!(back, status);
         Ok(())
+    }
+
+    #[test]
+    fn relation_earliest_start_follows_each_relationship() {
+        // Predecessor [2, 6], dependent length 3, lag 1.
+        let got: Vec<f32> = [Relation::Fs, Relation::Ss, Relation::Ff, Relation::Sf]
+            .iter()
+            .map(|r| r.earliest_start(2.0, 6.0, 1.0, 3.0))
+            .collect();
+        assert_eq!(got, vec![7.0, 3.0, 4.0, 0.0]);
+    }
+
+    #[test]
+    fn edge_type_round_trips_as_type_on_the_wire() {
+        let p: Prerequisite = serde_json::from_value(serde_json::json!({
+            "id": "a", "type": "ss", "lag_hours": -2.0,
+            "artifact_ref": {"path": "src/a.rs"}
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&p).unwrap()["type"],
+            serde_json::json!("ss")
+        );
+    }
+
+    #[test]
+    fn same_region_append_claims_are_not_co_claimable() {
+        let claim = |region: &str| -> OwnedFile {
+            serde_json::from_value(serde_json::json!({
+                "path": "reg.rs", "mode": "append", "region": region
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            (
+                claim("ids").co_claimable(&claim("ids")),
+                claim("ids").co_claimable(&claim("rows"))
+            ),
+            (false, true)
+        );
     }
 }

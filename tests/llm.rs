@@ -170,7 +170,10 @@ fn config_overrides_are_read_from_env() {
     let cfg = LlmConfig::from_lookup(lookup(&[
         ("OPENROUTER_API_KEY", SENTINEL),
         ("CPM_JEV_MODEL", "typesafe/jev-2"),
-        ("CPM_JEV_ENDPOINT", "http://127.0.0.1:9/v1/systemone"),
+        (
+            "CPM_JEV_ENDPOINT",
+            "https://eu.openrouter.ai/api/v1/systemone",
+        ),
         ("CPM_LLM_TIMEOUT_SECS", "300"),
         ("CPM_LLM_MODEL", "deepseek/deepseek-v4.1-flash"),
     ]))
@@ -185,7 +188,7 @@ fn config_overrides_are_read_from_env() {
         ),
         (
             "typesafe/jev-2",
-            "http://127.0.0.1:9/v1/systemone",
+            "https://eu.openrouter.ai/api/v1/systemone",
             Duration::from_secs(300),
             "deepseek/deepseek-v4.1-flash"
         )
@@ -738,14 +741,14 @@ fn config_endpoint_host_is_taken_from_the_parsed_url() {
         ("OPENROUTER_API_KEY", SENTINEL),
         (
             "CPM_JEV_ENDPOINT",
-            "https://user-free.example.com/x?h=evil.com",
+            "https://user-free.openrouter.ai/x?h=evil.com",
         ),
     ]))
     .unwrap()
     .unwrap();
     assert_eq!(
         cfg.jev_endpoint_host().as_deref(),
-        Some("user-free.example.com")
+        Some("user-free.openrouter.ai")
     );
 }
 
@@ -772,6 +775,16 @@ fn http_endpoint_to_remote_host_is_rejected() {
     assert!(matches!(err, ConfigError::InvalidEndpoint { .. }));
 }
 
+/// The endpoint URL rules shared by `CPM_JEV_ENDPOINT` and
+/// `CPM_TYPESAFE_ENDPOINT`, exercised where any host is allowed (#149: the
+/// OpenRouter key only goes to openrouter.ai).
+fn typesafe_endpoint_result(endpoint: &str) -> Result<Option<LlmConfig>, ConfigError> {
+    LlmConfig::typesafe_from_lookup(lookup(&[
+        ("TYPESAFE_JEV_API_KEY", TS_SENTINEL),
+        ("CPM_TYPESAFE_ENDPOINT", endpoint),
+    ]))
+}
+
 #[test]
 fn http_loopback_endpoint_is_accepted() {
     let ok = [
@@ -780,14 +793,14 @@ fn http_loopback_endpoint_is_accepted() {
         "http://localhost/x",
     ]
     .iter()
-    .all(|e| matches!(endpoint_result(e), Ok(Some(_))));
+    .all(|e| matches!(typesafe_endpoint_result(e), Ok(Some(_))));
     assert!(ok);
 }
 
 #[test]
 fn https_remote_endpoint_is_accepted() {
     assert!(matches!(
-        endpoint_result("https://example.com/v1/systemone"),
+        typesafe_endpoint_result("https://example.com/v1/systemone"),
         Ok(Some(_))
     ));
 }
@@ -1058,4 +1071,282 @@ async fn transport_error_never_echoes_the_endpoint_query() {
         .unwrap_err();
     let text = format!("{err} {err:?}");
     assert!(!text.contains("-SECRET-"), "{text}");
+}
+
+// ---------------------------------------------------------------- typesafe provider (#149)
+
+/// A TypeSafe key string that must never surface anywhere but the request
+/// header.
+const TS_SENTINEL: &str = "ts-SENTINEL-4c0e8b2d-do-not-leak";
+
+fn typesafe_config(vars: &[(&str, &str)]) -> Option<LlmConfig> {
+    LlmConfig::typesafe_from_lookup(lookup(vars)).unwrap()
+}
+
+#[test]
+fn typesafe_config_reads_the_jev_key_first() {
+    let cfg = typesafe_config(&[
+        ("TYPESAFE_JEV_API_KEY", TS_SENTINEL),
+        ("TYPESAFE_API_KEY", "general-key"),
+    ])
+    .unwrap();
+    assert_eq!(cfg.api_key().expose(), TS_SENTINEL);
+}
+
+#[test]
+fn typesafe_config_falls_back_to_the_general_key() {
+    let cfg = typesafe_config(&[("TYPESAFE_API_KEY", TS_SENTINEL)]).unwrap();
+    assert_eq!(cfg.api_key().expose(), TS_SENTINEL);
+}
+
+#[cfg(unix)]
+#[test]
+fn typesafe_config_reads_the_key_file_last() {
+    let (_dir, file) = key_file(0o600, &format!("{TS_SENTINEL}\n"));
+    let cfg = typesafe_config(&[("CPM_TYPESAFE_KEY_FILE", file.to_str().unwrap())]).unwrap();
+    assert_eq!(cfg.api_key().expose(), TS_SENTINEL);
+}
+
+#[cfg(unix)]
+#[test]
+fn typesafe_world_readable_key_file_is_ignored_naming_its_variable() {
+    let (_dir, file) = key_file(0o644, TS_SENTINEL);
+    let err = LlmConfig::typesafe_from_lookup(lookup(&[(
+        "CPM_TYPESAFE_KEY_FILE",
+        file.to_str().unwrap(),
+    )]))
+    .unwrap_err();
+    assert!(err.review_reason().contains("CPM_TYPESAFE_KEY_FILE"));
+}
+
+#[test]
+fn typesafe_config_without_a_typesafe_key_ignores_the_openrouter_key() {
+    let cfg = typesafe_config(&[
+        ("OPENROUTER_API_KEY", SENTINEL),
+        ("CPM_OPENROUTER_KEY_FILE", "/nonexistent/openrouter.key"),
+    ]);
+    assert!(cfg.is_none());
+}
+
+#[test]
+fn typesafe_config_defaults_to_the_typesafe_systemone_route() {
+    let cfg = typesafe_config(&[("TYPESAFE_API_KEY", TS_SENTINEL)]).unwrap();
+    assert_eq!(cfg.jev_endpoint(), "https://api.typesafe.ai/v1/systemone");
+}
+
+#[test]
+fn typesafe_config_defaults_to_jev_latest() {
+    let cfg = typesafe_config(&[("TYPESAFE_API_KEY", TS_SENTINEL)]).unwrap();
+    assert_eq!(cfg.jev_model(), "jev-latest");
+}
+
+#[test]
+fn typesafe_config_honours_the_jev_model_override() {
+    let cfg = typesafe_config(&[
+        ("TYPESAFE_API_KEY", TS_SENTINEL),
+        ("CPM_JEV_MODEL", "jev-1.13"),
+    ])
+    .unwrap();
+    assert_eq!(cfg.jev_model(), "jev-1.13");
+}
+
+#[test]
+fn typesafe_endpoint_override_is_a_base_url() {
+    let cfg = typesafe_config(&[
+        ("TYPESAFE_API_KEY", TS_SENTINEL),
+        ("CPM_TYPESAFE_ENDPOINT", "https://eu.typesafe.example/api"),
+    ])
+    .unwrap();
+    assert_eq!(
+        cfg.jev_endpoint(),
+        "https://eu.typesafe.example/api/v1/systemone"
+    );
+}
+
+#[test]
+fn typesafe_endpoint_override_ending_in_the_route_is_kept() {
+    let cfg = typesafe_config(&[
+        ("TYPESAFE_API_KEY", TS_SENTINEL),
+        (
+            "CPM_TYPESAFE_ENDPOINT",
+            "https://eu.typesafe.example/v1/systemone",
+        ),
+    ])
+    .unwrap();
+    assert_eq!(
+        cfg.jev_endpoint(),
+        "https://eu.typesafe.example/v1/systemone"
+    );
+}
+
+#[test]
+fn typesafe_config_ignores_the_openrouter_endpoint() {
+    let cfg = typesafe_config(&[
+        ("TYPESAFE_API_KEY", TS_SENTINEL),
+        ("CPM_JEV_ENDPOINT", "https://openrouter.ai/api/v1/systemone"),
+    ])
+    .unwrap();
+    assert_eq!(cfg.jev_endpoint_host().as_deref(), Some("api.typesafe.ai"));
+}
+
+#[test]
+fn typesafe_endpoint_over_plain_http_to_a_remote_host_names_its_variable() {
+    let err = typesafe_endpoint_result("http://api.typesafe.ai/").unwrap_err();
+    assert!(
+        err.review_reason()
+            .starts_with("CPM_TYPESAFE_ENDPOINT invalid: ")
+    );
+}
+
+#[test]
+fn typesafe_config_reports_the_typesafe_provider() {
+    let cfg = typesafe_config(&[("TYPESAFE_API_KEY", TS_SENTINEL)]).unwrap();
+    assert_eq!(JevJudge::new(&cfg).provider(), "typesafe");
+}
+
+#[test]
+fn openrouter_config_reports_the_direct_provider() {
+    assert_eq!(JevJudge::new(&config_with_key()).provider(), "direct");
+}
+
+#[test]
+fn typesafe_no_key_reason_names_every_key_variable() {
+    let reason = cpm_planner::llm::TYPESAFE_NO_KEY_REASON;
+    assert!(
+        [
+            "TYPESAFE_JEV_API_KEY",
+            "TYPESAFE_API_KEY",
+            "CPM_TYPESAFE_KEY_FILE"
+        ]
+        .iter()
+        .all(|name| reason.contains(name))
+    );
+}
+
+#[test]
+fn typesafe_config_debug_redacts_the_key() {
+    let cfg = typesafe_config(&[("TYPESAFE_API_KEY", TS_SENTINEL)]).unwrap();
+    assert!(!format!("{cfg:?} {:?}", JevJudge::new(&cfg)).contains(TS_SENTINEL));
+}
+
+// ------------------------------------------------ openrouter key confinement (#149)
+
+#[test]
+fn openrouter_key_is_refused_for_a_foreign_jev_endpoint() {
+    let err = endpoint_result("https://api.typesafe.ai/v1/systemone").unwrap_err();
+    assert!(matches!(err, ConfigError::ForeignJevEndpoint));
+}
+
+#[test]
+fn foreign_jev_endpoint_refusal_names_the_review_provider_setting() {
+    let err = endpoint_result("https://example.com/v1/systemone").unwrap_err();
+    assert!(err.review_reason().contains("CPM_REVIEW_PROVIDER=typesafe"));
+}
+
+#[test]
+fn openrouter_key_is_refused_for_a_loopback_jev_endpoint() {
+    let err = endpoint_result("http://127.0.0.1:8080/v1/systemone").unwrap_err();
+    assert!(matches!(err, ConfigError::ForeignJevEndpoint));
+}
+
+#[test]
+fn openrouter_key_is_refused_for_a_lookalike_host() {
+    let err = endpoint_result("https://evilopenrouter.ai/v1/systemone").unwrap_err();
+    assert!(matches!(err, ConfigError::ForeignJevEndpoint));
+}
+
+#[test]
+fn foreign_jev_endpoint_is_refused_without_a_key() {
+    let err = LlmConfig::from_lookup(lookup(&[(
+        "CPM_JEV_ENDPOINT",
+        "https://example.com/v1/systemone",
+    )]))
+    .unwrap_err();
+    assert!(matches!(err, ConfigError::ForeignJevEndpoint));
+}
+
+#[test]
+fn openrouter_subdomain_jev_endpoint_is_accepted() {
+    assert!(matches!(
+        endpoint_result("https://eu.openrouter.ai/api/v1/systemone"),
+        Ok(Some(_))
+    ));
+}
+
+// ------------------------------------------------ typesafe wire (wiremock)
+
+fn typesafe_judge_for(server: &MockServer) -> JevJudge {
+    let uri = server.uri();
+    let cfg = typesafe_config(&[
+        ("TYPESAFE_JEV_API_KEY", TS_SENTINEL),
+        ("CPM_TYPESAFE_ENDPOINT", uri.as_str()),
+    ])
+    .unwrap();
+    JevJudge::new(&cfg)
+}
+
+#[tokio::test]
+async fn typesafe_request_sends_the_typesafe_bearer_key_to_the_systemone_route() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/systemone"))
+        .and(header(
+            "authorization",
+            format!("Bearer {TS_SENTINEL}").as_str(),
+        ))
+        .and(body_partial_json(json!({
+            "model": "jev-latest",
+            "state": state(),
+            "questions": { "dep_real": { "type": "noul" } }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let result = typesafe_judge_for(&server)
+        .decide(state(), noul_question())
+        .await;
+    assert!(result.is_ok());
+}
+
+#[tokio::test]
+async fn typesafe_request_sends_no_openrouter_provider_preferences() {
+    let server = MockServer::start().await;
+    mount(&server, ResponseTemplate::new(200).set_body_json(ok_body())).await;
+    typesafe_judge_for(&server)
+        .decide(state(), noul_question())
+        .await
+        .unwrap();
+    let body: serde_json::Value = server.received_requests().await.unwrap()[0]
+        .body_json()
+        .unwrap();
+    assert!(body.get("provider").is_none());
+}
+
+#[tokio::test]
+async fn typesafe_unauthorized_reply_never_echoes_the_typesafe_key() {
+    let server = MockServer::start().await;
+    mount(
+        &server,
+        ResponseTemplate::new(401).set_body_string(format!("bad key {TS_SENTINEL}")),
+    )
+    .await;
+    let err = typesafe_judge_for(&server)
+        .decide(state(), noul_question())
+        .await
+        .unwrap_err();
+    assert!(!format!("{err} {err:?}").contains(TS_SENTINEL));
+}
+
+#[tokio::test]
+async fn typesafe_reported_model_is_scrubbed_of_the_typesafe_key() {
+    let server = MockServer::start().await;
+    let mut body = ok_body();
+    body["model"] = json!(TS_SENTINEL);
+    mount(&server, ResponseTemplate::new(200).set_body_json(body)).await;
+    let decisions = typesafe_judge_for(&server)
+        .decide(state(), noul_question())
+        .await
+        .unwrap();
+    assert!(!decisions.model.contains(TS_SENTINEL));
 }

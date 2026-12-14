@@ -52,7 +52,7 @@ component below ships in 0.2.0 and is in scope:
 - **npm launcher (`npm/`, `@matthew-cochran/cpm`).** It downloads the release
   binary over HTTPS only, following redirects only to an allowlist of hosts,
   and verifies the archive's SHA-256 against the release `checksums.sha256`
-  before extracting it. Extraction uses the system `tar` (or `Expand-Archive`
+  before extracting it. Extraction uses the system `tar` (or .NET `ZipFile`
   on Windows) after every entry is checked: absolute paths, `..` segments and
   links (plus, for tar, special files) are refused. The cached binary's hash
   is re-verified on every start, and on unix the cache directory must be owned

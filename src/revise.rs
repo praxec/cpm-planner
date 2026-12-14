@@ -35,7 +35,7 @@ use crate::graph::prerequisite_ids;
 use crate::locks::{FileClaim, PlanState, add_file_claims, rederive_status, release_file_claims};
 use crate::plan::{Deliverable, DeliverableStatus, PlanGraph, PlannerError, PrerequisiteKind};
 use crate::planner::{canonical_deliverable, validate_graph};
-use chrono::{DateTime, Utc};
+use crate::time::UtcDateTime;
 
 /// What a revision changed. Every vector is sorted.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -114,7 +114,7 @@ pub(crate) fn plan_revision(
     old: &PlanState,
     new: &PlanGraph,
     force: bool,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> Result<(PlanState, RevisionDiff), PlannerError> {
     debug_assert!(
         old.locks.values().all(|l| l.expires_at >= now),
@@ -270,16 +270,7 @@ pub(crate) fn plan_revision(
         .collect();
     while let Some(id) = ready.pop() {
         let d = new_by_id[id];
-        let derive = || {
-            if prereq_set(d)
-                .iter()
-                .all(|p| statuses.get(*p) == Some(&DeliverableStatus::Complete))
-            {
-                DeliverableStatus::Ready
-            } else {
-                DeliverableStatus::Pending
-            }
-        };
+        let derive = || crate::locks::rederive_status(d, &statuses);
         let status = match old.statuses.get(id) {
             Some(s)
                 if old_by_id.contains_key(id)
@@ -427,6 +418,7 @@ mod tests {
         CallerId, Deliverable, DeliverableStatus, LockInfo, OwnedFile, PlanId, Prerequisite,
         PrerequisiteKind,
     };
+    use crate::time::SignedDuration;
     use serde_json::json;
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -454,6 +446,8 @@ mod tests {
             consumes: None,
             kind: Some(PrerequisiteKind::Interface),
             lag_hours: None,
+            relation: None,
+            artifact_ref: None,
         });
         d
     }
@@ -475,18 +469,18 @@ mod tests {
     }
 
     fn lock(id: &str) -> LockInfo {
-        let now = chrono::Utc::now();
+        let now = UtcDateTime::now();
         LockInfo {
             plan_id: PlanId("p".into()),
             deliverable_id: id.to_string(),
             caller_id: CallerId("w1".into()),
             acquired_at: now,
-            expires_at: now + chrono::Duration::hours(1),
+            expires_at: now + SignedDuration::from_hours(1),
         }
     }
 
     fn revise(old: &PlanState, g: PlanGraph) -> (PlanState, RevisionDiff) {
-        plan_revision(old, &g, false, Utc::now()).expect("revision succeeds")
+        plan_revision(old, &g, false, UtcDateTime::now()).expect("revision succeeds")
     }
 
     use DeliverableStatus::{Complete, InProgress, Pending, Ready};
@@ -568,7 +562,7 @@ mod tests {
             &leased(),
             &graph(vec![dl("b", &[], 1.0)]),
             false,
-            Utc::now(),
+            UtcDateTime::now(),
         )
         .err()
         .expect("lock held");
@@ -577,15 +571,25 @@ mod tests {
 
     #[test]
     fn forced_removal_releases_lock() {
-        let (_, diff) = plan_revision(&leased(), &graph(vec![dl("b", &[], 1.0)]), true, Utc::now())
-            .expect("forced");
+        let (_, diff) = plan_revision(
+            &leased(),
+            &graph(vec![dl("b", &[], 1.0)]),
+            true,
+            UtcDateTime::now(),
+        )
+        .expect("forced");
         assert_eq!(diff.released_locks, vec!["a".to_string()]);
     }
 
     #[test]
     fn forced_removal_drops_lock_from_state() {
-        let (new, _) = plan_revision(&leased(), &graph(vec![dl("b", &[], 1.0)]), true, Utc::now())
-            .expect("forced");
+        let (new, _) = plan_revision(
+            &leased(),
+            &graph(vec![dl("b", &[], 1.0)]),
+            true,
+            UtcDateTime::now(),
+        )
+        .expect("forced");
         assert!(new.locks.is_empty());
     }
 
@@ -607,7 +611,7 @@ mod tests {
             &leased(),
             &graph(vec![dl("a", &["b"], 1.0), dl("b", &[], 1.0)]),
             false,
-            Utc::now(),
+            UtcDateTime::now(),
         ) else {
             panic!("stale lease must be refused");
         };
@@ -620,7 +624,7 @@ mod tests {
             &leased(),
             &graph(vec![dl("a", &["b"], 1.0), dl("b", &[], 1.0)]),
             true,
-            Utc::now(),
+            UtcDateTime::now(),
         )
         .expect("forced revision succeeds");
         assert_eq!(
@@ -643,8 +647,13 @@ mod tests {
         old.locks.insert("a".into(), lock("a"));
         let mut revised_a = dl("a", &["barrier"], 1.0);
         revised_a.metadata = json!({"consumes_revision_from": "barrier"});
-        let (new, diff) = plan_revision(&old, &graph(vec![barrier, revised_a]), true, Utc::now())
-            .expect("forced barrier revision succeeds");
+        let (new, diff) = plan_revision(
+            &old,
+            &graph(vec![barrier, revised_a]),
+            true,
+            UtcDateTime::now(),
+        )
+        .expect("forced barrier revision succeeds");
         assert_eq!(
             diff.superseded_revision.as_deref().map(Vec::as_slice),
             Some(["a".to_string()].as_slice())
@@ -867,7 +876,7 @@ mod tests {
         };
         let old = state(chain(), &[("n0", Ready)]);
         let start = std::time::Instant::now();
-        let ok = plan_revision(&old, &chain(), false, Utc::now()).is_ok();
+        let ok = plan_revision(&old, &chain(), false, UtcDateTime::now()).is_ok();
         assert!(ok && start.elapsed() < std::time::Duration::from_secs(2));
     }
 
@@ -896,7 +905,7 @@ mod tests {
     #[test]
     fn conflicting_claims_between_surviving_leases_are_refused() {
         let (old, g) = two_leases();
-        let err = plan_revision(&old, &g, false, Utc::now())
+        let err = plan_revision(&old, &g, false, UtcDateTime::now())
             .err()
             .expect("conflict");
         assert!(matches!(err, PlannerError::LockHeld { .. }));
@@ -905,14 +914,14 @@ mod tests {
     #[test]
     fn forced_revision_releases_conflicting_lease() {
         let (old, g) = two_leases();
-        let (new, diff) = plan_revision(&old, &g, true, Utc::now()).expect("forced");
+        let (new, diff) = plan_revision(&old, &g, true, UtcDateTime::now()).expect("forced");
         assert!(diff.released_locks == vec!["y".to_string()] && new.statuses["y"] == Pending);
     }
 
     #[test]
     fn forced_revision_keeps_earlier_claimant_claim() {
         let (old, g) = two_leases();
-        let (new, _) = plan_revision(&old, &g, true, Utc::now()).expect("forced");
+        let (new, _) = plan_revision(&old, &g, true, UtcDateTime::now()).expect("forced");
         assert_eq!(
             new.file_claims.get(&PathBuf::from("f.rs")),
             Some(&FileClaim::Exclusive("x".into()))
@@ -926,7 +935,7 @@ mod tests {
             &old,
             &graph(vec![dl("a", &["ghost"], 1.0)]),
             false,
-            Utc::now(),
+            UtcDateTime::now(),
         )
         .err()
         .expect("invalid");
@@ -936,8 +945,8 @@ mod tests {
     fn reaped_expired() -> PlanState {
         let mut old = leased();
         let l = old.locks.get_mut("a").expect("lock");
-        l.expires_at = Utc::now() - chrono::Duration::hours(1);
-        old.reap_expired(Utc::now());
+        l.expires_at = UtcDateTime::now() - SignedDuration::from_hours(1);
+        old.reap_expired(UtcDateTime::now());
         old
     }
 
@@ -947,7 +956,7 @@ mod tests {
             &reaped_expired(),
             &graph(vec![dl("b", &[], 1.0)]),
             false,
-            Utc::now(),
+            UtcDateTime::now(),
         );
         assert!(res.is_ok());
     }
@@ -976,8 +985,13 @@ mod tests {
     fn plan_revision_requires_reaped_locks() {
         let mut old = leased();
         let l = old.locks.get_mut("a").expect("lock");
-        l.expires_at = Utc::now() - chrono::Duration::hours(1);
-        let _ = plan_revision(&old, &graph(vec![dl("b", &[], 1.0)]), false, Utc::now());
+        l.expires_at = UtcDateTime::now() - SignedDuration::from_hours(1);
+        let _ = plan_revision(
+            &old,
+            &graph(vec![dl("b", &[], 1.0)]),
+            false,
+            UtcDateTime::now(),
+        );
     }
 
     #[test]
@@ -995,7 +1009,7 @@ mod tests {
             claiming(dl("x", &[], 1.0), "f.rs"),
             claiming(dl("y", &["x"], 1.0), "f.rs"),
         ]);
-        let (new, diff) = plan_revision(&old, &g, true, Utc::now()).expect("forced");
+        let (new, diff) = plan_revision(&old, &g, true, UtcDateTime::now()).expect("forced");
         assert!(
             diff.released_locks == vec!["x".to_string()]
                 && new.file_claims.get(&PathBuf::from("f.rs"))

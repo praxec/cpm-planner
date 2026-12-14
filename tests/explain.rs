@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
 use cpm_planner::BasicCpmPlanner;
 use cpm_planner::audit::MemoryAuditSink;
 use cpm_planner::explain::{
@@ -26,17 +25,18 @@ use cpm_planner::plan::{
     PlanGraph, PlanId, PlanRef, PlannerError, Prerequisite, SyncRequest,
 };
 use cpm_planner::ports::Planner;
+use cpm_planner::time::{SignedDuration, UtcDateTime};
 use serde_json::json;
 
 const PROJECT: &str = "proj";
 
-fn t0() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 3, 2, 9, 0, 0).unwrap()
+fn t0() -> UtcDateTime {
+    UtcDateTime::from_ymd_hms(2026, 3, 2, 9, 0, 0).unwrap()
 }
 
 /// Inside the one-hour lease TTL.
-fn as_of() -> DateTime<Utc> {
-    t0() + chrono::Duration::minutes(30)
+fn as_of() -> UtcDateTime {
+    t0() + SignedDuration::from_mins(30)
 }
 
 fn planner() -> BasicCpmPlanner {
@@ -409,6 +409,8 @@ async fn milestone_slack_counts_edge_lag() {
         consumes: None,
         kind: None,
         lag_hours: Some(2.0),
+        relation: None,
+        artifact_ref: None,
     };
     let plan_id = planner.submit_plan(g).await.unwrap();
     let snap = snapshot(&planner, &plan_id).await;
@@ -631,7 +633,7 @@ async fn expired_lease_holds_no_file_claim() {
     let planner = planner();
     let plan_id = synced(&planner).await;
     lease(&planner, &plan_id, "contract").await;
-    let late = t0() + chrono::Duration::hours(2);
+    let late = t0() + SignedDuration::from_hours(2);
     let snap = with_docs_on_contract_file(read_snapshot(&planner, &plan_id, late).await.unwrap());
     let index = PlanIndex::new(&snap.graph, &snap.status);
     assert!(preview_cohort(&snap, &index).conflicting.is_empty());

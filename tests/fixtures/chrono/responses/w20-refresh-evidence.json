@@ -1,0 +1,40 @@
+{
+  "deliverable_id": "impl",
+  "action": "refresh",
+  "changed": true,
+  "evidence_recorded": true,
+  "previous_identity": "sha256:73e713716c518a037b65abd25cbdf09f3f0b5c57ef25531e79a5c94659ea59fa",
+  "latest_identity": "sha256:4a8167d992ccd5ef7200ae78c16ab043f5dc608882c37360bbe1b64c21652720",
+  "status": {
+    "status": "complete"
+  },
+  "stale_consumers": [
+    "regression"
+  ],
+  "next_action": {
+    "tool": "plan.refresh_evidence",
+    "arguments": {
+      "plan_id": "plan_FIXTURE",
+      "deliverable_id": "regression",
+      "caller_id": "w1",
+      "action": "refresh",
+      "evidence": {
+        "schema_version": 1,
+        "scope": "gate",
+        "summary": "<what ran and its result>",
+        "ref": "<run, pull request or commit>",
+        "identity": {
+          "schema_version": 1,
+          "tree": "git-tree:2222",
+          "dependency_lock": "sha256:lock",
+          "toolchain": "rustc 1.89.0",
+          "test_contract": "nextest:all-targets@sha256:tests",
+          "environment": "linux-x86_64"
+        }
+      },
+      "reason": "re-run on refreshed candidate 'impl'",
+      "expected_latest": "sha256:73e713716c518a037b65abd25cbdf09f3f0b5c57ef25531e79a5c94659ea59fa"
+    },
+    "why": "gate 'regression' verifies candidate 'impl' and its evidence is not current against the latest identity; re-run it on that identity"
+  }
+}

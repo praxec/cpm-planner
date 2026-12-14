@@ -1,0 +1,36 @@
+{
+  "plan_id": "plan_FIXTURE",
+  "deliverables": [
+    {
+      "id": "polish",
+      "owned_files": [
+        "src/polish.rs"
+      ],
+      "prerequisites": [
+        {
+          "id": "impl",
+          "consumes": "the implementation"
+        }
+      ],
+      "estimated_effort_hours": 1.5,
+      "metadata": {
+        "thread": "core",
+        "owner": "agent"
+      }
+    }
+  ],
+  "locks": [
+    {
+      "plan_id": "plan_FIXTURE",
+      "deliverable_id": "polish",
+      "caller_id": "w1",
+      "acquired_at": "2026-03-02T10:31:00.999Z",
+      "expires_at": "2026-03-02T10:41:00.999Z"
+    }
+  ],
+  "blocked": [],
+  "shared_paths": [],
+  "exhausted": false,
+  "blocked_count": 0,
+  "needs_operator": false
+}

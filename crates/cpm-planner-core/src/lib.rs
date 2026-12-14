@@ -61,6 +61,8 @@
 //! - [`monte_carlo`]: schedule-risk simulation.
 //! - [`drag`](mod@drag), [`risk`], [`network_health`]: analysis metrics.
 //! - [`earned_value`]: the PV / EV / AC engine and baseline types.
+//! - [`time`]: [`time::UtcDateTime`], the instant of every stored and
+//!   emitted time, with chrono-compatible text forms.
 
 pub mod algorithm;
 pub mod calendar;
@@ -78,6 +80,7 @@ pub mod resource_schedule;
 pub mod risk;
 pub mod schedule;
 pub mod task;
+pub mod time;
 pub mod validate;
 
 pub use algorithm::CpmAlgorithm;

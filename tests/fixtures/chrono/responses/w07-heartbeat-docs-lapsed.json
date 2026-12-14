@@ -1,0 +1,5 @@
+{
+  "code": -32603,
+  "message": "LOCK_EXPIRED: lock on docs expired at 2026-03-02 10:21:00.000001 UTC",
+  "data": null
+}

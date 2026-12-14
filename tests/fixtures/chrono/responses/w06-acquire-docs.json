@@ -1,0 +1,30 @@
+{
+  "plan_id": "plan_FIXTURE",
+  "deliverables": [
+    {
+      "id": "docs",
+      "owned_files": [
+        "docs/guide.md"
+      ],
+      "prerequisites": [],
+      "estimated_effort_hours": 3.0,
+      "metadata": {
+        "owner": "agent"
+      }
+    }
+  ],
+  "locks": [
+    {
+      "plan_id": "plan_FIXTURE",
+      "deliverable_id": "docs",
+      "caller_id": "w2",
+      "acquired_at": "2026-03-02T10:20:00.000001Z",
+      "expires_at": "2026-03-02T10:21:00.000001Z"
+    }
+  ],
+  "blocked": [],
+  "shared_paths": [],
+  "exhausted": false,
+  "blocked_count": 0,
+  "needs_operator": false
+}

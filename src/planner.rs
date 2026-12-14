@@ -47,8 +47,8 @@ use crate::portfolio::{Archived, Revised, Selected, Synced, VariantInfo};
 use crate::ports::Planner;
 use crate::project::ProjectRoot;
 use crate::revise::RevisionDiff;
+use crate::time::{SignedDuration, UtcDateTime};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use execution_policy::classify::{FailureClass, RetryDecision};
 use serde_json::json;
 
@@ -120,7 +120,7 @@ pub const DEFAULT_EFFORT_HOURS: f32 = 1.0;
 
 /// Pluggable clock. Tests inject a closure backed by a shared instant so
 /// TTL expiry is deterministic without `std::thread::sleep`.
-pub type ClockFn = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+pub type ClockFn = Arc<dyn Fn() -> UtcDateTime + Send + Sync>;
 
 /// Open-source CPM planner with file-aware locking.
 pub struct BasicCpmPlanner {
@@ -147,9 +147,9 @@ impl BasicCpmPlanner {
     }
 
     /// Construct a planner with the supplied audit sink and the default
-    /// TTL. The real `Utc::now` is used as the clock.
+    /// TTL. The real `UtcDateTime::now` is used as the clock.
     pub fn with_audit(audit: Arc<dyn AuditSink>) -> Self {
-        Self::with_parts(audit, DEFAULT_TTL, Arc::new(Utc::now))
+        Self::with_parts(audit, DEFAULT_TTL, Arc::new(UtcDateTime::now))
     }
 
     /// Simulate a stored plan's graph read-only: nothing is written and no
@@ -196,7 +196,7 @@ impl BasicCpmPlanner {
     /// store, with the default TTL and real clock. This is the durable,
     /// cross-process configuration used by the MCP server binary.
     pub fn with_store(store: SqlitePlanStore, audit: Arc<dyn AuditSink>) -> Self {
-        Self::with_store_parts(store, audit, DEFAULT_TTL, Arc::new(Utc::now))
+        Self::with_store_parts(store, audit, DEFAULT_TTL, Arc::new(UtcDateTime::now))
     }
 
     /// Full-parts constructor over an explicit store.
@@ -353,7 +353,7 @@ impl BasicCpmPlanner {
     }
 
     /// The planner clock's now (the injected clock in tests).
-    pub fn now(&self) -> DateTime<Utc> {
+    pub fn now(&self) -> UtcDateTime {
         (self.clock)()
     }
 
@@ -452,12 +452,21 @@ pub(crate) fn canonical_deliverable(d: &Deliverable) -> serde_json::Value {
         .prerequisites
         .iter()
         .map(|p| {
-            json!({
+            let mut edge = json!({
                 "id": p.id(),
                 "consumes": p.consumes(),
                 "kind": p.kind(),
                 "lag_hours": p.lag_hours() + 0.0,
-            })
+            });
+            // Added keys only when set, so plans that never use them keep
+            // their existing hashes (no spurious definition drift).
+            if p.relation() != cpm_planner_core::plan::Relation::Fs {
+                edge["type"] = json!(p.relation());
+            }
+            if let Some(r) = p.artifact_ref() {
+                edge["artifact_ref"] = json!(r);
+            }
+            edge
         })
         .collect();
     // Full-key order (serialised form) so duplicate-id edges hash
@@ -466,7 +475,13 @@ pub(crate) fn canonical_deliverable(d: &Deliverable) -> serde_json::Value {
     let mut files: Vec<serde_json::Value> = d
         .owned_files
         .iter()
-        .map(|f| json!({ "path": f.path().to_string_lossy(), "mode": f.mode() }))
+        .map(|f| {
+            let mut claim = json!({ "path": f.path().to_string_lossy(), "mode": f.mode() });
+            if let Some(region) = f.region() {
+                claim["region"] = json!(region);
+            }
+            claim
+        })
         .collect();
     files.sort_by_cached_key(ToString::to_string);
     let mut canonical = json!({
@@ -524,13 +539,15 @@ pub(crate) fn hash_graph(graph: &PlanGraph) -> String {
 pub(crate) use cpm_planner_core::validate::validate_graph;
 
 /// Build a new plan from a validated graph: CPM result, a fresh id, and
-/// initial statuses (no prerequisites -> Ready, else Pending).
+/// initial statuses (nothing gates the start -> Ready, else Pending; only
+/// `fs` and `ss` prerequisites gate starting, #160).
 fn initial_plan(graph: PlanGraph) -> Result<(PlanId, PlanState), PlannerError> {
     let cached_result = crate::schedule::compute_cpm(&graph)?;
     let mut statuses: HashMap<String, DeliverableStatus> =
         HashMap::with_capacity(graph.deliverables.len());
+    let none: HashMap<String, DeliverableStatus> = HashMap::new();
     for d in &graph.deliverables {
-        let status = if d.prerequisites.is_empty() {
+        let status = if crate::graph::unmet_prerequisites(d, &none, false).is_empty() {
             DeliverableStatus::Ready
         } else {
             DeliverableStatus::Pending
@@ -574,7 +591,7 @@ fn make_portfolio_revised_event(
 
 /// Audit trail of a committed revision: reaped (expired) locks, locks the
 /// forced revision released, then the revision itself.
-fn revision_events(plan_id: &PlanId, revised: &Revised, now: DateTime<Utc>) -> Vec<AuditEvent> {
+fn revision_events(plan_id: &PlanId, revised: &Revised, now: UtcDateTime) -> Vec<AuditEvent> {
     if revised.no_op {
         return Vec::new();
     }
@@ -616,7 +633,7 @@ fn make_portfolio_selected_event(outcome: &SelectOutcome) -> AuditEvent {
 /// forced selection released, the selection itself, then `plan.completed`
 /// when the carry-over completed the newly selected plan. A no-op selection
 /// is not audited.
-fn selection_events(selected: &Selected, now: DateTime<Utc>) -> Vec<AuditEvent> {
+fn selection_events(selected: &Selected, now: UtcDateTime) -> Vec<AuditEvent> {
     if !selected.outcome.changed {
         return Vec::new();
     }
@@ -648,7 +665,7 @@ fn archive_events(
     variant: Option<&str>,
     archived: bool,
     outcome: &Archived,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> Vec<AuditEvent> {
     if !outcome.changed() {
         return Vec::new();
@@ -695,7 +712,7 @@ fn sync_outcome(
     project: &str,
     name: String,
     variant: String,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> (SyncOutcome, Vec<AuditEvent>) {
     let outcome = |plan_id, revision, created, changed, diff| SyncOutcome {
         plan_id,
@@ -787,7 +804,7 @@ fn make_released_event(lock: &LockInfo, reason: &str) -> AuditEvent {
         }))
 }
 
-fn make_expired_event(lock: &LockInfo, expired_at: DateTime<Utc>) -> AuditEvent {
+fn make_expired_event(lock: &LockInfo, expired_at: UtcDateTime) -> AuditEvent {
     AuditEvent::new("plan.lock.expired")
         .with_actor(lock.caller_id.as_str())
         .with_payload(json!({
@@ -860,20 +877,49 @@ pub(crate) fn validate_actuals(
     Ok(())
 }
 
-/// Missing (non-Complete) prerequisites of `deliverable_id`.
+/// Prerequisites that keep `deliverable_id` from completing (#160): `fs`
+/// and `ff` ones not `Complete`, `ss` and `sf` ones not started.
 fn incomplete_prerequisites(state: &PlanState, deliverable_id: &str) -> Vec<String> {
+    unmet_prerequisites(state, deliverable_id, true)
+}
+
+/// Prerequisites that keep `deliverable_id` from starting (#160): `fs`
+/// ones not `Complete`, `ss` ones not started.
+fn unstarted_prerequisites(state: &PlanState, deliverable_id: &str) -> Vec<String> {
+    unmet_prerequisites(state, deliverable_id, false)
+}
+
+fn unmet_prerequisites(state: &PlanState, deliverable_id: &str, finishing: bool) -> Vec<String> {
     state
         .graph
         .deliverables
         .iter()
         .find(|d| d.id == deliverable_id)
         .map(|d| {
-            crate::graph::prerequisite_ids(d)
-                .filter(|p| !matches!(state.statuses.get(*p), Some(DeliverableStatus::Complete)))
+            crate::graph::unmet_prerequisites(d, &state.statuses, finishing)
+                .into_iter()
                 .map(str::to_string)
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Promote every `Pending` dependent of `deliverable_id` whose start
+/// prerequisites are now met (#160: an `ss` dependent once it starts, an
+/// `fs` dependent once it completes).
+fn promote_dependents(state: &mut PlanState, deliverable_id: &str) {
+    let ready: Vec<String> = state
+        .graph
+        .deliverables
+        .iter()
+        .filter(|d| crate::graph::prerequisite_ids(d).any(|p| p == deliverable_id))
+        .filter(|d| matches!(state.statuses.get(&d.id), Some(DeliverableStatus::Pending)))
+        .filter(|d| crate::graph::unmet_prerequisites(d, &state.statuses, false).is_empty())
+        .map(|d| d.id.clone())
+        .collect();
+    for id in ready {
+        state.statuses.insert(id, DeliverableStatus::Ready);
+    }
 }
 
 /// Whether a deliverable can receive a fresh lease. A superseded revision is
@@ -883,8 +929,7 @@ fn is_reacquirable(state: &PlanState, d: &Deliverable) -> bool {
     matches!(
         state.statuses.get(&d.id),
         Some(DeliverableStatus::Ready | DeliverableStatus::SupersededRevision)
-    ) && crate::graph::prerequisite_ids(d)
-        .all(|p| matches!(state.statuses.get(p), Some(DeliverableStatus::Complete)))
+    ) && crate::graph::unmet_prerequisites(d, &state.statuses, false).is_empty()
 }
 
 /// Mark a deliverable `Complete`: end any lease at `now` (dropping its file
@@ -899,7 +944,7 @@ fn complete_deliverable(
     deliverable_id: &str,
     audit_buf: &mut Vec<AuditEvent>,
     release_reason: &str,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> bool {
     let was_complete = all_complete(state);
     if let Some(lock) = state.end_lease(deliverable_id, now) {
@@ -910,28 +955,7 @@ fn complete_deliverable(
         .statuses
         .insert(deliverable_id.to_string(), DeliverableStatus::Complete);
 
-    let dependents: Vec<String> = state
-        .graph
-        .deliverables
-        .iter()
-        .filter(|d| crate::graph::prerequisite_ids(d).any(|p| p == deliverable_id))
-        .map(|d| d.id.clone())
-        .collect();
-    for dep_id in dependents {
-        let dep = match state.graph.deliverables.iter().find(|d| d.id == dep_id) {
-            Some(d) => d,
-            None => unreachable!("dependent id {dep_id} present in graph but not findable"),
-        };
-        let all_done = crate::graph::prerequisite_ids(dep)
-            .all(|p| matches!(state.statuses.get(p), Some(DeliverableStatus::Complete)));
-        let currently_pending = matches!(
-            state.statuses.get(&dep_id),
-            Some(DeliverableStatus::Pending)
-        );
-        if all_done && currently_pending {
-            state.statuses.insert(dep_id, DeliverableStatus::Ready);
-        }
-    }
+    promote_dependents(state, deliverable_id);
     !was_complete && all_complete(state)
 }
 
@@ -942,6 +966,28 @@ pub(crate) fn all_complete(state: &PlanState) -> bool {
         .deliverables
         .iter()
         .all(|d| matches!(state.statuses.get(&d.id), Some(DeliverableStatus::Complete)))
+}
+
+/// Plan-of-plans (#154): mark `Complete` every child node of the plan whose
+/// child line is complete (see `crate::child_plans`), promoting its
+/// dependents. Runs first in each execution transaction on the parent.
+fn reconcile_child_nodes(
+    tx: &rusqlite::Transaction<'_>,
+    plan_id: &PlanId,
+    state: &mut PlanState,
+    audit_buf: &mut Vec<AuditEvent>,
+    now: UtcDateTime,
+) -> Result<(), PlannerError> {
+    let ids = crate::child_plans::derived_completions(tx, plan_id, &state.graph, &state.statuses)?;
+    for id in ids {
+        if complete_deliverable(state, &id, audit_buf, "child_plan_complete", now) {
+            audit_buf.push(make_plan_completed_event(
+                plan_id,
+                state.graph.deliverables.len(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn make_plan_completed_event(plan_id: &PlanId, deliverable_count: usize) -> AuditEvent {
@@ -1253,7 +1299,7 @@ impl Planner for BasicCpmPlanner {
     async fn ev(
         &self,
         plan_id: &PlanId,
-        as_of: Option<DateTime<Utc>>,
+        as_of: Option<UtcDateTime>,
     ) -> Result<crate::earned_value::EvReport, PlannerError> {
         self.ev_report(plan_id, as_of)
     }
@@ -1415,8 +1461,8 @@ impl Planner for BasicCpmPlanner {
         .min(self.max_ttl);
         let now = self.now();
         let expires_at = now
-            + chrono::Duration::from_std(self.effective_ttl(ttl))
-                .expect("INVARIANT: planner TTL fits in chrono::Duration");
+            + SignedDuration::try_from(self.effective_ttl(ttl))
+                .expect("INVARIANT: planner TTL fits in SignedDuration");
 
         // Whole acquire body runs inside one immediate sqlite transaction —
         // that's what gives us atomicity against concurrent acquirers,
@@ -1429,6 +1475,8 @@ impl Planner for BasicCpmPlanner {
             for lock in &reaped {
                 audit_buf.push(make_expired_event(lock, now));
             }
+            // 1b. Plan-of-plans (#154): complete child nodes whose line is.
+            reconcile_child_nodes(tx, &plan_id, state, &mut audit_buf, now)?;
 
             // 2a. Targeting: validate requested ids, then work out which
             //     deliverables this acquire considers. Manual deliverables
@@ -1449,6 +1497,7 @@ impl Planner for BasicCpmPlanner {
             let is_manual = |d: &Deliverable| {
                 d.metadata.get("kind").and_then(|k| k.as_str()) == Some("manual")
                     || crate::waves::is_gate(d)
+                    || crate::child_plans::is_child_node(d)
             };
             let matches_filter = |d: &Deliverable| {
                 metadata_filter
@@ -1569,6 +1618,8 @@ impl Planner for BasicCpmPlanner {
                             "MANUAL",
                             if crate::waves::is_gate(d) {
                                 "gate deliverable; never leased, close it with plan.accept"
+                            } else if crate::child_plans::is_child_node(d) {
+                                "child plan node; never leased, complete when its line is"
                             } else {
                                 "manual deliverable; never leased"
                             }
@@ -1727,6 +1778,10 @@ impl Planner for BasicCpmPlanner {
                     lock,
                 });
             }
+            // Started work releases its `ss` dependents (#160).
+            for row in &rows {
+                promote_dependents(state, &row.deliverable.id);
+            }
 
             // Append paths in this cohort that two or more deliverables hold
             // (claims were just recorded, so the set includes cohort members).
@@ -1819,15 +1874,19 @@ impl Planner for BasicCpmPlanner {
                     deliverable_id: deliverable_id.to_string(),
                 });
             }
+            crate::child_plans::refuse_child_node(&plan_id, &state.graph, deliverable_id)?;
+            reconcile_child_nodes(tx, &plan_id, state, &mut audit_buf, now)?;
 
             // If a lock exists it must belong to caller_id.
             if let Some(lock) = state.locks.get(deliverable_id)
                 && lock.caller_id != *caller_id
             {
-                return Err(PlannerError::LockNotHeld {
-                    caller_id: caller_id.0.clone(),
-                    deliverable_id: deliverable_id.to_string(),
-                });
+                return Err(crate::evidence::lock_not_held(
+                    state,
+                    deliverable_id,
+                    caller_id,
+                    now,
+                ));
             }
 
             let is_complete = matches!(status, DeliverableStatus::Complete);
@@ -1843,10 +1902,12 @@ impl Planner for BasicCpmPlanner {
             if !state.locks.contains_key(deliverable_id)
                 && matches!(previous_status, DeliverableStatus::SupersededRevision)
             {
-                return Err(PlannerError::LockNotHeld {
-                    caller_id: caller_id.0.clone(),
-                    deliverable_id: deliverable_id.to_string(),
-                });
+                return Err(crate::evidence::lock_not_held(
+                    state,
+                    deliverable_id,
+                    caller_id,
+                    now,
+                ));
             }
 
             // No lock and already Complete: only an idempotent Complete is
@@ -1856,10 +1917,12 @@ impl Planner for BasicCpmPlanner {
                 && matches!(previous_status, DeliverableStatus::Complete)
                 && !is_complete
             {
-                return Err(PlannerError::LockNotHeld {
-                    caller_id: caller_id.0.clone(),
-                    deliverable_id: deliverable_id.to_string(),
-                });
+                return Err(crate::evidence::lock_not_held(
+                    state,
+                    deliverable_id,
+                    caller_id,
+                    now,
+                ));
             }
 
             // Evidence scope and closing rules (docs/evidence.md); closing
@@ -1912,6 +1975,22 @@ impl Planner for BasicCpmPlanner {
             };
             state.report_actuals(deliverable_id, report, now);
 
+            // Completing under a lease: `ff`/`sf` prerequisites gate the
+            // finish even though they never gated the start (#160).
+            if is_complete
+                && state.locks.contains_key(deliverable_id)
+                && !matches!(previous_status, DeliverableStatus::Complete)
+            {
+                let missing = incomplete_prerequisites(state, deliverable_id);
+                if !missing.is_empty() {
+                    return Err(PlannerError::PrerequisitesIncomplete {
+                        plan_id: plan_id.0.clone(),
+                        deliverable_id: deliverable_id.to_string(),
+                        missing,
+                    });
+                }
+            }
+
             // Completing without a lease: every prerequisite must be done,
             // and the bypass is audited.
             if is_complete && !state.locks.contains_key(deliverable_id) {
@@ -1943,7 +2022,7 @@ impl Planner for BasicCpmPlanner {
                     status,
                     DeliverableStatus::Ready | DeliverableStatus::InProgress
                 ) {
-                    let missing = incomplete_prerequisites(state, deliverable_id);
+                    let missing = unstarted_prerequisites(state, deliverable_id);
                     if !missing.is_empty() {
                         return Err(PlannerError::PrerequisitesIncomplete {
                             plan_id: plan_id.0.clone(),
@@ -2008,6 +2087,9 @@ impl Planner for BasicCpmPlanner {
                 state
                     .statuses
                     .insert(deliverable_id.to_string(), status.clone());
+                if status == DeliverableStatus::InProgress {
+                    promote_dependents(state, deliverable_id);
+                }
             }
 
             Ok(baseline_taken)
@@ -2036,25 +2118,25 @@ impl Planner for BasicCpmPlanner {
         let now = self.now();
         let explicit_ttl = ttl.is_some();
         let expires_at = now
-            + chrono::Duration::from_std(self.effective_ttl(ttl))
-                .expect("INVARIANT: planner TTL fits in chrono::Duration");
+            + SignedDuration::try_from(self.effective_ttl(ttl))
+                .expect("INVARIANT: planner TTL fits in SignedDuration");
 
         self.store.mutate_executable_plan(&plan_id, |state| {
-            let lock =
-                state
-                    .locks
-                    .get_mut(deliverable_id)
-                    .ok_or_else(|| PlannerError::LockNotHeld {
-                        caller_id: caller_id.0.clone(),
-                        deliverable_id: deliverable_id.to_string(),
-                    })?;
-
-            if lock.caller_id != *caller_id {
-                return Err(PlannerError::LockNotHeld {
-                    caller_id: caller_id.0.clone(),
-                    deliverable_id: deliverable_id.to_string(),
-                });
+            if state
+                .locks
+                .get(deliverable_id)
+                .is_none_or(|lock| lock.caller_id != *caller_id)
+            {
+                return Err(crate::evidence::lock_not_held(
+                    state,
+                    deliverable_id,
+                    caller_id,
+                    now,
+                ));
             }
+            let Some(lock) = state.locks.get_mut(deliverable_id) else {
+                unreachable!("lock on {deliverable_id} checked present above");
+            };
 
             // TTL already lapsed at the moment of the heartbeat — surface it so
             // the caller knows their work item may have been reclaimed.
@@ -2169,6 +2251,23 @@ impl Planner for BasicCpmPlanner {
                 (status, hash_graph(&state.graph))
             })?;
         status.baseline = baseline;
+        // Plan-of-plans (#154): a child node reports its derived status.
+        let derived = self.derived_child_completions(plan_id)?;
+        if !derived.is_empty() {
+            for row in &mut status.deliverables {
+                if derived.contains(&row.0) {
+                    row.1 = DeliverableStatus::Complete;
+                }
+            }
+            for m in &mut status.milestones {
+                m.complete |= derived.contains(&m.id);
+            }
+            status.ready.retain(|id| !derived.contains(id));
+            status.plan_complete = status
+                .deliverables
+                .iter()
+                .all(|row| matches!(row.1, DeliverableStatus::Complete));
+        }
         // Threads come from one snapshot of their own, holding the handoffs
         // too; an unthreaded plan pays nothing.
         status.threads = self.store.read_tx(|tx| {
@@ -2204,6 +2303,20 @@ impl Planner for BasicCpmPlanner {
     }
 
     async fn accept(&self, req: AcceptRequest) -> Result<(), PlannerError> {
+        self.accept_with_outcome(req).await.map(|_| ())
+    }
+
+    async fn refresh_evidence(
+        &self,
+        req: crate::plan::RefreshEvidenceRequest,
+    ) -> Result<crate::plan::RefreshOutcome, PlannerError> {
+        self.refresh_evidence_impl(req).await
+    }
+
+    async fn accept_with_outcome(
+        &self,
+        req: AcceptRequest,
+    ) -> Result<crate::plan::AcceptOutcome, PlannerError> {
         let mut audit_buf: Vec<AuditEvent> = Vec::new();
         let plan_id = req.plan_id.clone();
         let deliverable_id = req.deliverable_id.as_str();
@@ -2212,7 +2325,7 @@ impl Planner for BasicCpmPlanner {
             record.validate()?;
         }
         let store = &self.store;
-        store.mutate_executable_plan_tx(&plan_id, |tx, state| {
+        let outcome = store.mutate_executable_plan_tx(&plan_id, |tx, state| {
             if !state
                 .graph
                 .deliverables
@@ -2224,20 +2337,31 @@ impl Planner for BasicCpmPlanner {
                     deliverable_id: deliverable_id.to_string(),
                 });
             }
+            crate::child_plans::refuse_child_node(&plan_id, &state.graph, deliverable_id)?;
+            reconcile_child_nodes(tx, &plan_id, state, &mut audit_buf, now)?;
 
             // Only LIVE leases block acceptance: reap expired ones first.
             for lock in &state.reap_expired(now) {
                 audit_buf.push(make_expired_event(lock, now));
             }
 
-            // Already Complete: idempotent no-op (no state change, no audit).
+            // Already Complete: idempotent no-op (no state change, no audit,
+            // nothing stored); the outcome says so and, for differing
+            // evidence, names plan.refresh_evidence.
             let previous_status = state
                 .statuses
                 .get(deliverable_id)
                 .cloned()
                 .unwrap_or(DeliverableStatus::Pending);
+            let own = crate::ev_store::load_deliverable_evidence(tx, &plan_id, deliverable_id)?;
             if matches!(previous_status, DeliverableStatus::Complete) {
-                return Ok(());
+                return Ok(crate::evidence::accept_noop_outcome(
+                    &plan_id,
+                    deliverable_id,
+                    &req.accepted_by,
+                    &req.evidence,
+                    &own,
+                ));
             }
 
             // ANY live lease needs an explicit override, whoever the
@@ -2298,11 +2422,11 @@ impl Planner for BasicCpmPlanner {
                     state.graph.deliverables.len(),
                 ));
             }
-            Ok(())
+            Ok(crate::evidence::accept_outcome(&own, &req.evidence))
         })?;
 
         self.flush_audit(audit_buf).await;
-        Ok(())
+        Ok(outcome)
     }
 
     async fn force_release(&self, req: ForceReleaseRequest) -> Result<(), PlannerError> {
@@ -2350,9 +2474,7 @@ impl Planner for BasicCpmPlanner {
                         .iter()
                         .find(|d| d.id == deliverable_id)
                         .is_some_and(|d| {
-                            crate::graph::prerequisite_ids(d).all(|p| {
-                                matches!(state.statuses.get(p), Some(DeliverableStatus::Complete))
-                            })
+                            crate::graph::unmet_prerequisites(d, &state.statuses, false).is_empty()
                         });
                     let revived = if prereqs_complete {
                         DeliverableStatus::Ready
