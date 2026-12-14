@@ -358,7 +358,154 @@ pub(crate) fn local_findings(graph: &PlanGraph, opts: &LintOptions) -> Vec<LintF
     out.extend(file_claim_findings(graph, &pools, opts.root, strict));
     out.extend(shared_file_findings(graph, &by_id));
     out.extend(manual_findings(graph, &pools));
+    out.extend(contract_review_findings(graph, &by_id, strict));
     out
+}
+
+/// Env override of the `CONTRACT_UNREVIEWED` consumer threshold.
+pub const CONTRACT_REVIEW_CONSUMERS_ENV: &str = "CPM_CONTRACT_REVIEW_CONSUMERS";
+/// A contract with at least this many interface consumers needs a review.
+pub const DEFAULT_CONTRACT_REVIEW_CONSUMERS: usize = 3;
+
+/// Whether `d` is a review deliverable (#164): its id or `metadata.kind`
+/// contains `review` (case-insensitive), or `metadata.review` is `true`.
+pub fn is_review(d: &Deliverable) -> bool {
+    d.id.to_lowercase().contains("review")
+        || meta_str(d, "kind").is_some_and(|k| k.to_lowercase().contains("review"))
+        || d.metadata
+            .get("review")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+}
+
+/// Whether `d`'s `metadata.acceptance` (string or array) mentions a review
+/// (`review`, `reviewed`, `reviews`).
+fn has_review_acceptance(d: &Deliverable) -> bool {
+    let text = meta_text(d, &["acceptance"]);
+    ["review", "reviewed", "reviews"]
+        .iter()
+        .any(|w| has_word(&text, w))
+}
+
+/// Ids of the deliverables with an `interface` edge to `contract`.
+fn interface_consumers<'a>(graph: &'a PlanGraph, contract: &str) -> Vec<&'a Deliverable> {
+    graph
+        .deliverables
+        .iter()
+        .filter(|d| {
+            d.prerequisites.iter().any(|p| {
+                p.id() == contract && p.kind() == Some(crate::plan::PrerequisiteKind::Interface)
+            })
+        })
+        .collect()
+}
+
+/// `CONTRACT_UNREVIEWED` (#164): a contract with
+/// [`DEFAULT_CONTRACT_REVIEW_CONSUMERS`] or more interface consumers needs a
+/// review deliverable among its direct prerequisites ([`is_review`]) or
+/// review acceptance criteria.
+fn contract_review_findings(
+    graph: &PlanGraph,
+    by_id: &HashMap<&str, &Deliverable>,
+    strict: bool,
+) -> Vec<LintFinding> {
+    let min = env_number(
+        CONTRACT_REVIEW_CONSUMERS_ENV,
+        DEFAULT_CONTRACT_REVIEW_CONSUMERS,
+    );
+    let mut out = Vec::new();
+    for c in graph.deliverables.iter().filter(|d| is_contract(d)) {
+        let consumers = interface_consumers(graph, &c.id).len();
+        if consumers < min {
+            continue;
+        }
+        let reviewed = has_review_acceptance(c)
+            || prerequisite_ids(c).any(|p| by_id.get(p).is_some_and(|x| is_review(x)));
+        if reviewed {
+            continue;
+        }
+        out.push(finding(
+            "CONTRACT_UNREVIEWED",
+            if strict {
+                Severity::Error
+            } else {
+                Severity::Warning
+            },
+            format!(
+                "contract '{}' has {consumers} interface consumers but no review: add a \
+                 frontier-owned review deliverable (id or metadata.kind containing \
+                 \"review\", or metadata.review = true) as its prerequisite, or review \
+                 acceptance criteria, before lanes fan out on it",
+                c.id
+            ),
+            vec![c.id.clone()],
+        ));
+    }
+    out
+}
+
+/// One contract's blast radius: how many deliverables a change reopens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlastRadius {
+    pub id: String,
+    /// Transitive dependents of the contract (afferent coupling).
+    pub reopened: usize,
+}
+
+/// Contract coupling summary (#164) for `plan.lint` and `plan.status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContractSummary {
+    /// Every `metadata.contract: true` deliverable, largest radius first.
+    pub blast_radius: Vec<BlastRadius>,
+    /// Contracts with no `interface` consumer.
+    pub dead_seams: usize,
+    /// Contracts with a tagged seam (`metadata.seam_side`) missing a side.
+    pub one_sided: usize,
+}
+
+/// The contract summary, or `None` for a plan without contracts.
+pub fn contract_summary(graph: &PlanGraph) -> Option<ContractSummary> {
+    let contracts: Vec<&Deliverable> = graph
+        .deliverables
+        .iter()
+        .filter(|d| is_contract(d))
+        .collect();
+    if contracts.is_empty() {
+        return None;
+    }
+    let reach = reachability(graph);
+    let mut summary = ContractSummary {
+        blast_radius: Vec::new(),
+        dead_seams: 0,
+        one_sided: 0,
+    };
+    for c in contracts {
+        summary.blast_radius.push(BlastRadius {
+            id: c.id.clone(),
+            reopened: reach.get(&c.id).map_or(0, |r| r.len()),
+        });
+        let consumers = interface_consumers(graph, &c.id);
+        if consumers.is_empty() {
+            summary.dead_seams += 1;
+            continue;
+        }
+        let mut sides: BTreeMap<&str, (bool, bool)> = BTreeMap::new();
+        for d in &consumers {
+            let key = meta_str(d, "seam").unwrap_or(&c.id);
+            match side_of(d) {
+                Some(Side::Producer) => sides.entry(key).or_default().0 = true,
+                Some(Side::Consumer) => sides.entry(key).or_default().1 = true,
+                None => {}
+            }
+        }
+        if sides.values().any(|(p, q)| !(*p && *q)) {
+            summary.one_sided += 1;
+        }
+    }
+    summary
+        .blast_radius
+        .sort_by(|a, b| b.reopened.cmp(&a.reopened).then_with(|| a.id.cmp(&b.id)));
+    Some(summary)
 }
 
 /// `FIX_CYCLE_INVALID` (#145): `metadata.fix_cycle_of` must name a gate
@@ -455,9 +602,12 @@ fn edge_findings(
 ) -> Vec<LintFinding> {
     let strict_edges = strict_edges(opts);
     let mut out = Vec::new();
-    for d in &graph.deliverables {
+    for d in graph.deliverables.iter().filter(|d| !is_release_node(d)) {
         for p in &d.prerequisites {
             let producer = by_id.get(p.id());
+            if producer.is_some_and(|x| is_release_node(x)) {
+                continue;
+            }
             if p.relation() == Relation::Sf {
                 out.push(finding(
                     "SF_EDGE",
@@ -806,12 +956,12 @@ fn shared_file_findings(
     by_id: &HashMap<&str, &Deliverable>,
 ) -> Vec<LintFinding> {
     let mut out = Vec::new();
-    for d in &graph.deliverables {
+    for d in graph.deliverables.iter().filter(|d| !is_release_node(d)) {
         for p in &d.prerequisites {
             let Some(producer) = by_id.get(p.id()) else {
                 continue;
             };
-            if producer.id == d.id {
+            if producer.id == d.id || is_release_node(producer) {
                 continue;
             }
             let r = p.artifact_ref();
@@ -916,6 +1066,7 @@ const AUTO_MERGE_PHRASES: [&str; 7] = [
 
 fn is_decision(d: &Deliverable) -> bool {
     is_manual(d)
+        && !is_release_node(d)
         && (d.id.to_lowercase().contains("decision")
             || meta_str(d, "artifact").is_some_and(|a| a.to_lowercase().contains("decision")))
 }
@@ -937,7 +1088,11 @@ fn manual_findings(graph: &PlanGraph, pools: &HashSet<String>) -> Vec<LintFindin
         })
         .map(|d| d.id.as_str())
         .collect();
-    for d in graph.deliverables.iter().filter(|d| is_manual(d)) {
+    for d in graph
+        .deliverables
+        .iter()
+        .filter(|d| is_manual(d) && !is_release_node(d))
+    {
         if executor_owned(d, pools) {
             out.push(finding(
                 "MANUAL_OWNED_BY_EXECUTOR",

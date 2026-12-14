@@ -394,6 +394,10 @@ struct GraphOrPlanIdArgs {
     plan_id: Option<String>,
     #[serde(default)]
     path: Option<String>,
+    /// Raise the strict lint rules (`docs/lint.md`); `CPM_STRICT_LINT=1`
+    /// does the same.
+    #[serde(default)]
+    strict: bool,
 }
 
 /// `plan.schedule`: the graph/plan selector plus the leveling inputs
@@ -1274,7 +1278,11 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                 "properties": {
                     "graph": graph_selector_schema(),
                     "plan_id": plan_id_schema(),
-                    "path": path_schema()
+                    "path": path_schema(),
+                    "strict": {
+                        "type": "boolean",
+                        "description": "Raise the strict rules (docs/lint.md): EDGE_NO_ARTIFACT_REF per edge and CONTRACT_SEAM_UNCHECKED to warning, WORK_WITHOUT_FILES on executor-owned work to error, untagged contract seams reported. CPM_STRICT_LINT=1 does the same; CPM_STRICT_EDGES=1 raises EDGE_NO_ARTIFACT_REF alone. Default false."
+                    }
                 },
                 "additionalProperties": false
             })),
@@ -2349,7 +2357,20 @@ impl PlanServer {
             .status(&plan_id)
             .await
             .map_err(planner_error_to_mcp)?;
-        to_value(&status)
+        let mut value = to_value(&status)?;
+        // Contract blast radius (#164), present only for plans with contracts.
+        let definition = self
+            .planner
+            .get_plan(&plan_id)
+            .await
+            .map_err(planner_error_to_mcp)?;
+        if let (Some(object), Some(contracts)) = (
+            value.as_object_mut(),
+            crate::lint_rules::contract_summary(&definition.graph),
+        ) {
+            object.insert("contracts".to_string(), to_value(&contracts)?);
+        }
+        Ok(value)
     }
 
     async fn handle_get(&self, args: Value) -> Result<Value, McpError> {
@@ -2402,7 +2423,20 @@ impl PlanServer {
         let graph = self
             .resolve_graph(parsed.graph, parsed.plan_id, parsed.path)
             .await?;
-        let mut report = run_blocking(move || Ok(crate::lint::lint(&graph))).await?;
+        let strict = parsed.strict;
+        let root = self.planner.project_root().map(|r| r.root().to_path_buf());
+        let (mut report, coverage, contracts) = run_blocking(move || {
+            let opts = crate::lint::LintOptions {
+                root: root.as_deref(),
+                strict,
+            };
+            Ok((
+                crate::lint::lint_with(&graph, &opts),
+                crate::lint_rules::edge_ref_coverage(&graph),
+                crate::lint_rules::contract_summary(&graph),
+            ))
+        })
+        .await?;
         if let Some(plan_id) = stored_plan {
             let plan_id = PlanId(plan_id);
             let status = self
@@ -2435,7 +2469,19 @@ impl PlanServer {
                 );
             }
         }
-        to_value(&report)
+        // `edge_ref_coverage` is a summary next to the report rather than
+        // one EDGE_NO_ARTIFACT_REF info finding per edge (docs/lint.md).
+        let mut value = to_value(&report)?;
+        if let Some(object) = value.as_object_mut()
+            && coverage.edges > 0
+        {
+            object.insert("edge_ref_coverage".to_string(), to_value(&coverage)?);
+        }
+        // Contract blast radius (#164), present only for plans with contracts.
+        if let (Some(object), Some(contracts)) = (value.as_object_mut(), contracts) {
+            object.insert("contracts".to_string(), to_value(&contracts)?);
+        }
+        Ok(value)
     }
 
     async fn handle_schedule(&self, args: Value) -> Result<Value, McpError> {
@@ -2450,11 +2496,21 @@ impl PlanServer {
         let graph = self
             .resolve_graph(parsed.graph, parsed.plan_id, None)
             .await?;
-        let schedule = run_blocking(move || {
-            resource_schedule_on_calendar(&graph, &request, calendar.as_ref())
+        let (schedule, findings) = run_blocking(move || {
+            let schedule = resource_schedule_on_calendar(&graph, &request, calendar.as_ref())?;
+            let findings = crate::lint_rules::caravan_schedule_findings(&graph, &schedule);
+            Ok((schedule, findings))
         })
         .await?;
-        to_value(&schedule)
+        // FAN_IN_CARAVAN point 3 (#163) is a capacity effect, so it is
+        // reported here; the key is present only with a finding.
+        let mut value = to_value(&schedule)?;
+        if let Some(object) = value.as_object_mut()
+            && !findings.is_empty()
+        {
+            object.insert("findings".to_string(), to_value(&findings)?);
+        }
+        Ok(value)
     }
 
     async fn handle_simulate(&self, args: Value) -> Result<Value, McpError> {

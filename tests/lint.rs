@@ -255,7 +255,7 @@ fn deliverable_feeding_no_milestone_is_reported() {
 
 #[test]
 fn no_milestone_is_info_only() {
-    let g = graph(json!([d("a", json!([]), json!([]), json!({}))]));
+    let g = graph(json!([d("a", json!([]), json!(["a.rs"]), json!({}))]));
     let r = lint(&g);
     assert_eq!((r.clean, codes(&r)), (true, vec!["NO_MILESTONE"]));
 }
@@ -475,8 +475,8 @@ fn milestone_without_artifact_is_not_reported() {
 #[test]
 fn warning_only_graph_is_not_clean() {
     let g = graph(json!([
-        d("a", json!([]), json!([]), json!({})),
-        d("b", json!(["a"]), json!([]), json!({})),
+        d("a", json!([]), json!(["a.rs"]), json!({})),
+        d("b", json!(["a"]), json!(["b.rs"]), json!({})),
         ms("m", json!([edge("b")])),
     ]));
     let r = lint(&g);
