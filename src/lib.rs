@@ -168,6 +168,9 @@ pub mod simulate;
 pub mod skills;
 pub mod waves;
 
+// Least-cost crashing across executor pools (`plan.crash`, #162).
+pub mod crash;
+
 pub use algorithm::CpmAlgorithm;
 pub use drag::{DragResult, diameter};
 pub use estimator::{EffortEstimator, EstimationConfig};

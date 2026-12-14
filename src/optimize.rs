@@ -10,6 +10,20 @@
 //! | `parallel_cohort` | three or more work deliverables joined only by such edges | remove all of them, so the members can run together |
 //! | `gate_consolidation` | two consecutive delivery waves with one gate each and no stated boundary reason | drop the first gate and let the second prove both waves |
 //! | `gate_bypass` | work waits on a gate but its `consumes` names neither the gate's artifact nor a proven result | depend on the gate's prerequisites instead |
+//! | `relationship_type` | an `fs` edge whose producer sets `metadata.available_at = f` (`0 < f < 1`) | `set_edge` to `ss` with `lag = f * producer length` (plus any lag) |
+//! | `fan_in_union` | a `FAN_IN_CARAVAN` chain of lanes | remove the chain edges and point every lane at the integration candidate |
+//! | `pool_route` | a deliverable with a cheaper mode in `metadata.modes` | move it to that pool when its free float covers the added hours |
+//!
+//! `false_dependency` also takes `EDGE_ARTIFACT_UNRESOLVED`,
+//! `COPIED_PRODUCER_ARTIFACT` and `BRANCH_BASE_EDGE` findings, and
+//! `parallel_cohort` also takes `BRANCH_BASE_EDGE`.
+//!
+//! **The deliverable graph is always a DAG.** Every generator drops a
+//! candidate whose edits would introduce a cycle ([`introduces_cycle`])
+//! before it is emitted, and a merge is only generated for a pair with no
+//! path between them other than the direct edge being merged. A cyclic
+//! candidate reaching evaluation is a generator bug and fails a
+//! `debug_assert!`; it is never a `rejected` entry.
 //!
 //! Every candidate is then checked the same way:
 //!
@@ -41,12 +55,13 @@ use crate::estimator::EffortEstimator;
 use crate::lint::{LintReport, Severity};
 use crate::plan::{
     Deliverable, Estimate, FileMode, OwnedFile, PlanGraph, PlannerError, Prerequisite,
-    PrerequisiteKind,
+    PrerequisiteKind, Relation,
 };
 use crate::resource_schedule::ScheduleRequest;
 use crate::schedule::{effort_basis, scheduled_length};
 use crate::simulate::{SimulateRequest, SimulationResult, simulate};
 use crate::waves;
+use crate::{crash, lint::LintFinding};
 
 /// Most candidates evaluated in one run; the rest are counted in
 /// [`OptimizeReport::truncated`].
@@ -101,6 +116,48 @@ pub const GATE_RESULT_WORDS: [&str; 18] = [
     "verified",
 ];
 
+/// Score weight of the whole baseline mode cost: a proposal that saves
+/// `x` of a baseline mode cost `c` scores `COST_WEIGHT * x / c` (unit-free).
+pub const COST_WEIGHT: f32 = 1.0;
+
+/// Lint codes whose edge findings feed `false_dependency`, with the signal
+/// each states and whether it also feeds `parallel_cohort`.
+pub const SUSPECT_EDGE_CODES: [(&str, &str, bool); 6] = [
+    (
+        "RESOURCE_CONSTRAINT_EDGE",
+        "its consumes names a resource constraint",
+        true,
+    ),
+    ("NO_RATIONALE", "it does not say what it consumes", true),
+    (
+        "LOW_INFORMATION_CONSUMES",
+        "its consumes does not identify an artifact",
+        true,
+    ),
+    (
+        "EDGE_ARTIFACT_UNRESOLVED",
+        "its artifact_ref resolves to nothing the producer makes",
+        false,
+    ),
+    (
+        "COPIED_PRODUCER_ARTIFACT",
+        "its consumes copies the producer's artifact instead of naming what is read",
+        false,
+    ),
+    (
+        "BRANCH_BASE_EDGE",
+        "its consumes names a branch base, not an artifact",
+        true,
+    ),
+];
+
+/// Lint code whose findings feed `fan_in_union`.
+pub const FAN_IN_CARAVAN: &str = "FAN_IN_CARAVAN";
+
+/// Metadata key: fraction `0..1` of a producer's length after which its
+/// artifact exists (#160).
+pub const AVAILABLE_AT_KEY: &str = "available_at";
+
 const EPS: f32 = 1e-3;
 
 /// Input to [`optimize`].
@@ -132,6 +189,12 @@ pub enum OptimizeKind {
     GateBypass,
     /// A caller-supplied edit list checked by [`validate_edits`].
     Edits,
+    /// An `fs` edge whose artifact exists early becomes `ss` plus lag.
+    RelationshipType,
+    /// A caravan of lanes fans in as one order-free union.
+    FanInUnion,
+    /// A deliverable moves to a cheaper executor pool within its free float.
+    PoolRoute,
 }
 
 impl OptimizeKind {
@@ -144,6 +207,9 @@ impl OptimizeKind {
             Self::GateConsolidation => "gate_consolidation",
             Self::GateBypass => "gate_bypass",
             Self::Edits => "edits",
+            Self::RelationshipType => "relationship_type",
+            Self::FanInUnion => "fan_in_union",
+            Self::PoolRoute => "pool_route",
         }
     }
 }
@@ -167,6 +233,10 @@ pub struct PlanMetrics {
     /// The scorecard's criticality risk.
     pub criticality_risk: f64,
     pub lint_warnings: usize,
+    /// Summed `metadata.modes` cost of the current pools; absent when no
+    /// deliverable declares modes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_cost: Option<f32>,
 }
 
 /// `after - before` for each [`PlanMetrics`] number; negative is better.
@@ -181,6 +251,8 @@ pub struct MetricDeltas {
     pub gate_hours: f32,
     pub criticality_risk: f64,
     pub lint_warnings: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_cost: Option<f32>,
 }
 
 /// A validated edit list `plan.fork { edits }` can apply.
@@ -236,20 +308,36 @@ pub struct OptimizeReport {
 /// The graph must simulate cleanly first: a lint error or a submit-time
 /// violation is [`PlannerError::InvalidGraph`] exactly as from [`simulate`].
 pub fn optimize(graph: &PlanGraph, req: &OptimizeRequest) -> Result<OptimizeReport, PlannerError> {
+    optimize_with_findings(graph, req, Vec::new())
+}
+
+/// [`optimize`] with `extra` findings added to the base lint, as if lint had
+/// reported them. A test seam for proposal sources keyed off lint codes.
+#[doc(hidden)]
+pub fn optimize_with_findings(
+    graph: &PlanGraph,
+    req: &OptimizeRequest,
+    extra: Vec<LintFinding>,
+) -> Result<OptimizeReport, PlannerError> {
     let sim_req = SimulateRequest {
         schedule: req.schedule.clone(),
         monte_carlo: None,
     };
-    let base_sim = simulate(graph, &sim_req)?;
-    let baseline = metrics(graph, &base_sim);
-    let ctx = Context::new(graph, &base_sim.lint);
+    let mut base_sim = simulate(graph, &sim_req)?;
+    base_sim.lint.findings.extend(extra);
+    let key = resource_key(&sim_req);
+    let baseline = metrics(graph, &base_sim, &key);
+    let ctx = Context::new(graph, &base_sim.lint, key);
 
     let mut candidates: Vec<Candidate> = Vec::new();
-    candidates.extend(ctx.merge_candidates());
-    candidates.extend(ctx.false_dependency_candidates());
-    candidates.extend(ctx.cohort_candidates());
-    candidates.extend(ctx.gate_consolidation_candidates());
-    candidates.extend(ctx.gate_bypass_candidates());
+    candidates.extend(ctx.emit(ctx.merge_candidates()));
+    candidates.extend(ctx.emit(ctx.false_dependency_candidates()));
+    candidates.extend(ctx.emit(ctx.cohort_candidates()));
+    candidates.extend(ctx.emit(ctx.gate_consolidation_candidates()));
+    candidates.extend(ctx.emit(ctx.gate_bypass_candidates()));
+    candidates.extend(ctx.emit(ctx.relationship_type_candidates()));
+    candidates.extend(ctx.emit(ctx.fan_in_union_candidates()));
+    candidates.extend(ctx.emit(ctx.pool_route_candidates(&base_sim)));
     candidates.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
     candidates.dedup_by(|a, b| a.id == b.id);
     let mut truncated = candidates.len() > MAX_CANDIDATES;
@@ -280,6 +368,88 @@ pub fn optimize(graph: &PlanGraph, req: &OptimizeRequest) -> Result<OptimizeRepo
     })
 }
 
+/// Whether applying `edits` to `graph` would leave a cycle in the
+/// precedence graph (every relationship type counts).
+///
+/// Edits are applied leniently to the prerequisite structure only: an edit
+/// that names an absent id or edge changes nothing here (it fails later in
+/// [`apply_edits`]), so this answers only "would a cycle exist".
+pub fn introduces_cycle(graph: &PlanGraph, edits: &[GraphEdit]) -> bool {
+    let mut prereqs: BTreeMap<String, BTreeSet<String>> = graph
+        .deliverables
+        .iter()
+        .map(|d| {
+            (
+                d.id.clone(),
+                d.prerequisites.iter().map(|p| p.id().to_string()).collect(),
+            )
+        })
+        .collect();
+    for edit in edits {
+        match edit {
+            GraphEdit::RemoveEdge { from, to } => {
+                if let Some(set) = prereqs.get_mut(to) {
+                    set.remove(from);
+                }
+            }
+            GraphEdit::AddEdge { from, to, .. } => {
+                if let Some(set) = prereqs.get_mut(to) {
+                    set.insert(from.clone());
+                }
+            }
+            GraphEdit::RemoveDeliverable { id } => {
+                prereqs.remove(id);
+            }
+            GraphEdit::AddDeliverable { deliverable } => {
+                prereqs.insert(
+                    deliverable.id.clone(),
+                    deliverable
+                        .prerequisites
+                        .iter()
+                        .map(|p| p.id().to_string())
+                        .collect(),
+                );
+            }
+            GraphEdit::SetEdge { .. }
+            | GraphEdit::SetEffort { .. }
+            | GraphEdit::SetDuration { .. }
+            | GraphEdit::SetEstimate { .. }
+            | GraphEdit::SetMetadata { .. } => {}
+        }
+    }
+    // Kahn over the known ids; anything left unordered sits on a cycle.
+    let mut indegree: BTreeMap<&str, usize> = prereqs
+        .iter()
+        .map(|(id, ps)| {
+            let known = ps.iter().filter(|p| prereqs.contains_key(*p)).count();
+            (id.as_str(), known)
+        })
+        .collect();
+    let mut succ: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (id, ps) in &prereqs {
+        for p in ps.iter().filter(|p| prereqs.contains_key(*p)) {
+            succ.entry(p.as_str()).or_default().push(id.as_str());
+        }
+    }
+    let mut ready: Vec<&str> = indegree
+        .iter()
+        .filter(|(_, n)| **n == 0)
+        .map(|(id, _)| *id)
+        .collect();
+    let mut ordered = 0;
+    while let Some(id) = ready.pop() {
+        ordered += 1;
+        for s in succ.get(id).into_iter().flatten() {
+            let n = indegree.get_mut(s).expect("successor is a known id");
+            *n -= 1;
+            if *n == 0 {
+                ready.push(s);
+            }
+        }
+    }
+    ordered < prereqs.len()
+}
+
 /// Check a caller-supplied edit list with the same rules as a generated
 /// candidate (id `edits`): compensating edges are appended, anything a
 /// removed deliverable carried counts as lost, and the list must not lengthen
@@ -297,8 +467,9 @@ pub fn validate_edits(
         monte_carlo: None,
     };
     let base_sim = simulate(graph, &sim_req)?;
-    let baseline = metrics(graph, &base_sim);
-    let ctx = Context::new(graph, &base_sim.lint);
+    let key = resource_key(&sim_req);
+    let baseline = metrics(graph, &base_sim, &key);
+    let ctx = Context::new(graph, &base_sim.lint, key);
     let mut ids: Vec<String> = edits.iter().flat_map(edit_ids).collect();
     ids.retain(|id| !id.is_empty());
     let mut candidate = Candidate::new(OptimizeKind::Edits, String::new(), ids);
@@ -378,8 +549,12 @@ struct Context<'a> {
     reach: HashMap<String, HashSet<String>>,
     /// Original topological position.
     topo: HashMap<&'a str, usize>,
-    /// `(code, ids)` of every warning in the original lint.
-    suspect_edges: BTreeMap<(String, String), &'static str>,
+    /// Suspect edge `(from, to)` -> (signal, also feeds `parallel_cohort`).
+    suspect_edges: BTreeMap<(String, String), (&'static str, bool)>,
+    /// Member ids of every `FAN_IN_CARAVAN` finding.
+    caravans: Vec<Vec<String>>,
+    /// Metadata key naming a deliverable's pool.
+    resource_key: String,
     estimator: EffortEstimator,
 }
 
@@ -560,6 +735,10 @@ fn round_hours(hours: f32) -> f32 {
     ((f64::from(hours) * HOURS_SCALE).round() / HOURS_SCALE) as f32
 }
 
+fn m_cost(cost: f32) -> String {
+    fmt_hours(cost)
+}
+
 fn round_risk(risk: f64) -> f64 {
     (risk * 10_000.0).round() / 10_000.0
 }
@@ -568,7 +747,31 @@ fn fmt_hours(hours: f32) -> String {
     format!("{}", round_hours(hours))
 }
 
-fn metrics(graph: &PlanGraph, sim: &SimulationResult) -> PlanMetrics {
+/// Summed cost of the mode matching each deliverable's current pool under
+/// `key`; `None` when no deliverable declares usable modes.
+fn mode_cost(graph: &PlanGraph, key: &str) -> Option<f32> {
+    let mut total = None;
+    for d in &graph.deliverables {
+        let Ok(Some(modes)) = crash::modes_of(d) else {
+            continue;
+        };
+        let pool = crash::pool_of(d, key);
+        if let Some(m) = modes.iter().find(|m| Some(m.pool.as_str()) == pool) {
+            *total.get_or_insert(0.0) += m.cost;
+        }
+    }
+    total.map(round_hours)
+}
+
+fn resource_key(req: &SimulateRequest) -> String {
+    req.schedule
+        .as_ref()
+        .map_or_else(crate::resource_schedule::default_resource_key, |s| {
+            s.resource_key.clone()
+        })
+}
+
+fn metrics(graph: &PlanGraph, sim: &SimulationResult, key: &str) -> PlanMetrics {
     let makespan = round_hours(sim.critical_path_hours);
     let resource_makespan = sim
         .resource_schedule
@@ -589,6 +792,7 @@ fn metrics(graph: &PlanGraph, sim: &SimulationResult) -> PlanMetrics {
             .iter()
             .filter(|f| f.severity == Severity::Warning)
             .count(),
+        mode_cost: mode_cost(graph, key),
     }
 }
 
@@ -605,12 +809,16 @@ fn deltas(before: &PlanMetrics, after: &PlanMetrics) -> MetricDeltas {
         gate_hours: round_hours(after.gate_hours - before.gate_hours),
         criticality_risk: round_risk(after.criticality_risk - before.criticality_risk),
         lint_warnings: after.lint_warnings as i64 - before.lint_warnings as i64,
+        mode_cost: before
+            .mode_cost
+            .zip(after.mode_cost)
+            .map(|(b, a)| round_hours(a - b)),
     }
 }
 
 impl<'a> Context<'a> {
-    fn new(graph: &'a PlanGraph, lint: &LintReport) -> Self {
-        let by_id = graph
+    fn new(graph: &'a PlanGraph, lint: &LintReport, resource_key: String) -> Self {
+        let by_id: HashMap<&str, &Deliverable> = graph
             .deliverables
             .iter()
             .map(|d| (d.id.as_str(), d))
@@ -621,20 +829,37 @@ impl<'a> Context<'a> {
                 dependents.entry(p.id()).or_default().insert(d.id.as_str());
             }
         }
+        let has_edge = |from: &str, to: &str| {
+            by_id
+                .get(to)
+                .is_some_and(|d| d.prerequisites.iter().any(|p| p.id() == from))
+        };
         let mut suspect_edges = BTreeMap::new();
+        let mut caravans = Vec::new();
         for f in &lint.findings {
-            let signal = match f.code.as_str() {
-                "RESOURCE_CONSTRAINT_EDGE" => "its consumes names a resource constraint",
-                "NO_RATIONALE" => "it does not say what it consumes",
-                "LOW_INFORMATION_CONSUMES" if f.ids.len() == 2 => {
-                    "its consumes does not identify an artifact"
-                }
-                _ => continue,
+            if f.code == FAN_IN_CARAVAN {
+                caravans.push(f.ids.clone());
+                continue;
+            }
+            let Some(&(_, signal, cohort)) = SUSPECT_EDGE_CODES
+                .iter()
+                .find(|(code, _, _)| *code == f.code)
+            else {
+                continue;
             };
-            // Lint ids are [dependent, prerequisite].
-            suspect_edges
-                .entry((f.ids[1].clone(), f.ids[0].clone()))
-                .or_insert(signal);
+            if f.ids.len() != 2 {
+                continue;
+            }
+            // Edge lint ids are [dependent, prerequisite]; accept the other
+            // order when only that edge exists.
+            let (a, b) = (f.ids[0].clone(), f.ids[1].clone());
+            let edge = if !has_edge(&b, &a) && has_edge(&a, &b) {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            let entry = suspect_edges.entry(edge).or_insert((signal, cohort));
+            entry.1 |= cohort;
         }
         Self {
             graph,
@@ -643,8 +868,29 @@ impl<'a> Context<'a> {
             reach: crate::graph::reachability(graph),
             topo: topological(graph),
             suspect_edges,
+            caravans,
+            resource_key,
             estimator: EffortEstimator::new(),
         }
+    }
+
+    /// Drop every candidate whose edits would introduce a cycle: the
+    /// deliverable graph is always a DAG (#151).
+    fn emit(&self, candidates: Vec<Candidate>) -> Vec<Candidate> {
+        candidates
+            .into_iter()
+            .filter(|c| !introduces_cycle(self.graph, &c.edits))
+            .collect()
+    }
+
+    /// A path between `a` and `b`, in either direction, other than a direct
+    /// edge between them.
+    fn indirect_path(&self, a: &str, b: &str) -> bool {
+        [(a, b), (b, a)].into_iter().any(|(x, y)| {
+            self.dependents_of(x)
+                .into_iter()
+                .any(|s| s != y && self.reaches(s, y))
+        })
     }
 
     fn reaches(&self, from: &str, to: &str) -> bool {
@@ -696,7 +942,9 @@ impl<'a> Context<'a> {
             for (i, &a) in list.iter().enumerate() {
                 for &b in &list[i + 1..] {
                     let (da, db) = (self.by_id[a], self.by_id[b]);
-                    if owner(da).is_some() && owner(da) == owner(db) {
+                    // Merging a pair joined by any other path would fold
+                    // that path into a cycle (#151).
+                    if owner(da).is_some() && owner(da) == owner(db) && !self.indirect_path(a, b) {
                         pairs.insert((a, b));
                     }
                 }
@@ -891,7 +1139,7 @@ impl<'a> Context<'a> {
     fn false_dependency_candidates(&self) -> Vec<Candidate> {
         self.suspect_edges
             .iter()
-            .filter_map(|((from, to), signal)| {
+            .filter_map(|((from, to), (signal, _))| {
                 let (f, t) = (self.by_id.get(from.as_str())?, self.by_id.get(to.as_str())?);
                 if waves::is_gate(f) && is_work(t) {
                     return None; // a gate_bypass candidate
@@ -928,7 +1176,7 @@ impl<'a> Context<'a> {
             root
         }
         let mut edges: Vec<(&str, &str)> = Vec::new();
-        for (from, to) in self.suspect_edges.keys() {
+        for ((from, to), _) in self.suspect_edges.iter().filter(|(_, (_, cohort))| *cohort) {
             let (Some(f), Some(t)) = (self.by_id.get(from.as_str()), self.by_id.get(to.as_str()))
             else {
                 continue;
@@ -1186,6 +1434,268 @@ impl<'a> Context<'a> {
         out
     }
 
+    // ------------------------------------------------ relationship type
+
+    fn relationship_type_candidates(&self) -> Vec<Candidate> {
+        let mut out = Vec::new();
+        for to in self.graph.deliverables.iter().filter(|d| is_work(d)) {
+            for p in &to.prerequisites {
+                if p.relation() != Relation::Fs {
+                    continue;
+                }
+                let Some(from) = self.by_id.get(p.id()).copied().filter(|d| is_work(d)) else {
+                    continue;
+                };
+                let Some(f) = from
+                    .metadata
+                    .get(AVAILABLE_AT_KEY)
+                    .and_then(Value::as_f64)
+                    .filter(|f| f.is_finite() && *f > 0.0 && *f < 1.0)
+                else {
+                    continue;
+                };
+                let lag = round_hours(f as f32 * self.length(from) + p.lag_hours());
+                let mut c = Candidate::new(
+                    OptimizeKind::RelationshipType,
+                    format!("{}->{}", from.id, to.id),
+                    vec![from.id.clone(), to.id.clone()],
+                );
+                c.edits.push(GraphEdit::SetEdge {
+                    from: from.id.clone(),
+                    to: to.id.clone(),
+                    relation: Some(Relation::Ss),
+                    lag_hours: Some(lag),
+                });
+                c.rationale = format!(
+                    "'{}' makes its artifact available at {f} of its length, so '{}' can start \
+                     {} h after '{}' starts (ss) instead of after it finishes",
+                    from.id,
+                    to.id,
+                    fmt_hours(lag),
+                    from.id
+                );
+                c.trade_offs.push(format!(
+                    "'{}' builds on '{}' while it is still in progress; later changes to the \
+                     available part reach it late",
+                    to.id, from.id
+                ));
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    // ------------------------------------------------------ fan-in union
+
+    /// Deliverables a gate names as its integration candidate.
+    fn integration_candidates(&self) -> BTreeSet<&'a str> {
+        self.graph
+            .deliverables
+            .iter()
+            .filter(|d| waves::is_gate(d))
+            .filter_map(|g| g.metadata.get(crate::evidence::CANDIDATE_KEY)?.as_str())
+            .filter_map(|id| self.by_id.get(id).map(|d| d.id.as_str()))
+            .collect()
+    }
+
+    fn fan_in_union_candidates(&self) -> Vec<Candidate> {
+        let integrations = self.integration_candidates();
+        let mut out = Vec::new();
+        for ids in &self.caravans {
+            let mut members: Vec<&'a str> = ids
+                .iter()
+                .filter_map(|id| self.by_id.get(id.as_str()).map(|d| d.id.as_str()))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            members.sort_by_key(|id| (self.topo.get(id).copied().unwrap_or(0), *id));
+            // The target: a member that is an integration candidate, else
+            // the nearest integration candidate downstream of the last lane.
+            let target = members
+                .iter()
+                .copied()
+                .find(|id| integrations.contains(id))
+                .or_else(|| {
+                    let last = *members.last()?;
+                    integrations
+                        .iter()
+                        .copied()
+                        .filter(|i| self.reaches(last, i))
+                        .min_by_key(|i| (self.topo.get(i).copied().unwrap_or(0), *i))
+                });
+            let Some(target) = target else {
+                continue;
+            };
+            let lanes: Vec<&str> = members.iter().copied().filter(|m| *m != target).collect();
+            if lanes.len() < 2 {
+                continue;
+            }
+            let mut c = Candidate::new(
+                OptimizeKind::FanInUnion,
+                format!("{}=>{target}", lanes.join(",")),
+                lanes
+                    .iter()
+                    .chain([&target])
+                    .map(|s| (*s).to_string())
+                    .collect(),
+            );
+            let mut removed = 0;
+            for &to in &lanes {
+                for p in &self.by_id[to].prerequisites {
+                    if lanes.contains(&p.id()) {
+                        for reason in self.edge_blockers(self.by_id[p.id()], self.by_id[to]) {
+                            if !c.blockers.contains(&reason) {
+                                c.blockers.push(reason);
+                            }
+                        }
+                        c.edits.push(GraphEdit::RemoveEdge {
+                            from: p.id().to_string(),
+                            to: to.to_string(),
+                        });
+                        removed += 1;
+                    }
+                }
+            }
+            if removed == 0 {
+                continue;
+            }
+            for &lane in &lanes {
+                if !self.by_id[target]
+                    .prerequisites
+                    .iter()
+                    .any(|p| p.id() == lane)
+                {
+                    c.edits.push(GraphEdit::AddEdge {
+                        from: lane.to_string(),
+                        to: target.to_string(),
+                        consumes: Some(format!(
+                            "'{lane}' branch, unioned by '{target}' in any order"
+                        )),
+                    });
+                }
+            }
+            c.rationale = format!(
+                "[{}] fan in as a caravan; removing {removed} chain edge(s) lets every lane run in \
+                 parallel and '{target}' takes their order-free union",
+                lanes.join(", ")
+            );
+            c.trade_offs.push(format!(
+                "seam mismatches between lanes surface at '{target}'; add a seam check per \
+                 contract and a merge-cleanliness check in each lane's verify"
+            ));
+            out.push(c);
+        }
+        out
+    }
+
+    // -------------------------------------------------------- pool route
+
+    /// Hours `id` can grow before it delays a finish-driven successor or the
+    /// finish, in `positions` (levelled when capacities were given).
+    fn free_float(
+        &self,
+        d: &Deliverable,
+        positions: &HashMap<&str, (f32, f32)>,
+        horizon: f32,
+    ) -> Option<f32> {
+        let &(_, finish) = positions.get(d.id.as_str())?;
+        let mut free = horizon - finish;
+        for dep in self.dependents_of(&d.id) {
+            let Some(&(s, f)) = positions.get(dep) else {
+                continue;
+            };
+            for p in self.by_id[dep]
+                .prerequisites
+                .iter()
+                .filter(|p| p.id() == d.id)
+            {
+                let rel = p.relation();
+                if rel.from_start() {
+                    continue; // a longer duration does not move this bound
+                }
+                let bound = if rel.to_finish() { f } else { s };
+                free = free.min(bound - p.lag_hours() - finish);
+            }
+        }
+        Some(free.max(0.0))
+    }
+
+    fn pool_route_candidates(&self, sim: &SimulationResult) -> Vec<Candidate> {
+        let (positions, horizon): (HashMap<&str, (f32, f32)>, f32) = match &sim.resource_schedule {
+            Some(r) => (
+                r.rows
+                    .iter()
+                    .map(|row| (row.id.as_str(), (row.start, row.finish)))
+                    .collect(),
+                r.makespan,
+            ),
+            None => (
+                sim.schedule
+                    .iter()
+                    .filter(|row| !row.synthetic)
+                    .map(|row| (row.id.as_str(), (row.es, row.ef)))
+                    .collect(),
+                sim.critical_path_hours,
+            ),
+        };
+        let mut out = Vec::new();
+        for d in self.graph.deliverables.iter() {
+            if !is_work(d) || !crash::is_crashable(d) {
+                continue;
+            }
+            let Ok(Some(modes)) = crash::modes_of(d) else {
+                continue;
+            };
+            let Some(pool) = crash::pool_of(d, &self.resource_key) else {
+                continue;
+            };
+            let Some(now) = modes.iter().find(|m| m.pool == pool) else {
+                continue;
+            };
+            let Some(free) = self.free_float(d, &positions, horizon) else {
+                continue;
+            };
+            let now_len = self.length(d);
+            for m in modes.iter().filter(|m| m.pool != pool && m.cost < now.cost) {
+                let added = (m.length(now_len) - now_len).max(0.0);
+                let mut c = Candidate::new(
+                    OptimizeKind::PoolRoute,
+                    format!("{}@{}", d.id, m.pool),
+                    vec![d.id.clone()],
+                );
+                if free + EPS < added {
+                    c.blockers.push(format!(
+                        "free float of '{}' is {} h, less than the {} h pool '{}' adds",
+                        d.id,
+                        fmt_hours(free),
+                        fmt_hours(added),
+                        m.pool
+                    ));
+                }
+                c.edits = crash::mode_edits(d, m, &self.resource_key);
+                c.rationale = format!(
+                    "'{}' can move from pool '{pool}' to '{}' (cost {} -> {}, +{} h) within its \
+                     free float of {} h",
+                    d.id,
+                    m.pool,
+                    m_cost(now.cost),
+                    m_cost(m.cost),
+                    fmt_hours(added),
+                    fmt_hours(free)
+                );
+                if added > EPS {
+                    c.trade_offs.push(format!(
+                        "'{}' takes {} h longer and uses its free float",
+                        d.id,
+                        fmt_hours(added)
+                    ));
+                }
+                out.push(c);
+            }
+        }
+        out
+    }
+
     // ------------------------------------------------------- validation
 
     fn map<'m>(removed: &'m BTreeMap<String, String>, id: &'m str) -> &'m str {
@@ -1297,7 +1807,13 @@ impl<'a> Context<'a> {
                     ));
                 }
             }
-            if owner(d) != owner(target) && !waves::is_gate(d) {
+            let routed = c.kind == OptimizeKind::PoolRoute
+                && crash::modes_of(d).ok().flatten().is_some_and(|modes| {
+                    modes
+                        .iter()
+                        .any(|m| owner(target).and_then(Value::as_str) == Some(m.pool.as_str()))
+                });
+            if owner(d) != owner(target) && !waves::is_gate(d) && !routed {
                 reasons.push(format!("owner of '{}' would change", d.id));
             }
             for p in d
@@ -1338,6 +1854,11 @@ impl<'a> Context<'a> {
         base_lint: &LintReport,
         baseline: &PlanMetrics,
     ) -> Result<OptimizeProposal, RejectedCandidate> {
+        debug_assert!(
+            c.kind == OptimizeKind::Edits || !introduces_cycle(self.graph, &c.edits),
+            "plan.optimize generated cyclic candidate '{}'",
+            c.id
+        );
         if !c.blockers.is_empty() {
             let reasons = std::mem::take(&mut c.blockers);
             return Err(c.reject(reasons));
@@ -1400,6 +1921,11 @@ impl<'a> Context<'a> {
                 Err(e) => return Err(c.reject(vec![format!("edits do not apply: {e}")])),
             }
         };
+        debug_assert!(
+            c.kind == OptimizeKind::Edits || !introduces_cycle(self.graph, &c.edits),
+            "plan.optimize completed cyclic candidate '{}'",
+            c.id
+        );
         let (reasons, preserved) = self.preservation(&c, &edited);
         if !reasons.is_empty() {
             return Err(c.reject(reasons));
@@ -1419,7 +1945,7 @@ impl<'a> Context<'a> {
         if !new_issues.is_empty() {
             return Err(c.reject(new_issues));
         }
-        let after = metrics(&edited, &sim);
+        let after = metrics(&edited, &sim, &self.resource_key);
         let deltas = deltas(baseline, &after);
         let span = deltas
             .resource_makespan_hours
@@ -1428,7 +1954,12 @@ impl<'a> Context<'a> {
         if span > EPS {
             reasons.push(format!("makespan grows by {} h", fmt_hours(span)));
         }
-        if deltas.effort_hours > EPS {
+        if deltas.effort_hours > EPS && c.kind == OptimizeKind::PoolRoute {
+            c.trade_offs.push(format!(
+                "effort basis grows by {} h",
+                fmt_hours(deltas.effort_hours)
+            ));
+        } else if deltas.effort_hours > EPS {
             reasons.push(format!(
                 "effort grows by {} h",
                 fmt_hours(deltas.effort_hours)
@@ -1438,12 +1969,17 @@ impl<'a> Context<'a> {
             -span
                 + EFFORT_WEIGHT * -deltas.effort_hours
                 + DELIVERABLE_WEIGHT * (-deltas.deliverables) as f32
-                + WARNING_WEIGHT * (-deltas.lint_warnings) as f32,
+                + WARNING_WEIGHT * (-deltas.lint_warnings) as f32
+                + baseline
+                    .mode_cost
+                    .zip(deltas.mode_cost)
+                    .filter(|(base, _)| *base > 0.0)
+                    .map_or(0.0, |(base, delta)| COST_WEIGHT * -delta / base),
         );
         if reasons.is_empty() && score < MIN_SCORE {
             reasons.push(
-                "no measurable improvement: makespan, effort, deliverable count and warnings \
-                 unchanged"
+                "no measurable improvement: makespan, effort, deliverable count, warnings and \
+                 mode cost unchanged"
                     .to_string(),
             );
         }
