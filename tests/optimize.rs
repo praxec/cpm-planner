@@ -386,6 +386,7 @@ fn leveled_resource_wait_is_reported_in_the_baseline() {
             project_buffer_pct: 0.0,
         }),
         max_proposals: None,
+        risk: None,
     };
     let report = optimize(&g, &req).expect("optimize");
     assert_eq!(report.baseline.resource_wait_hours, 4.0);
@@ -949,6 +950,7 @@ fn leveled(g: &PlanGraph) -> OptimizeReport {
             project_buffer_pct: 25.0,
         }),
         max_proposals: None,
+        risk: None,
     };
     optimize(g, &req).expect("optimize")
 }

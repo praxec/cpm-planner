@@ -1,12 +1,13 @@
 //! Compare plan variants on the scorecard: Pareto front and weighted rank.
 
 use crate::lint::{Severity, lint};
-use crate::metrics::{Scorecard, scorecard};
+use crate::metrics::{Scorecard, scorecard_with};
 use crate::monte_carlo::{MAX_WORK, MonteCarloRequest, monte_carlo, work_size};
 use crate::plan::{PlanGraph, PlanId, PlannerError};
 use crate::planner::canonical_deliverable;
 use crate::resource_schedule::{ScheduleRequest, resource_schedule};
 use crate::revise::RevisionDiff;
+use crate::risk_report::{RiskRequest, risk_config};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -57,6 +58,9 @@ pub struct CompareRequest {
     pub monte_carlo: Option<MonteCarloRequest>,
     #[serde(default)]
     pub weights: CompareWeights,
+    /// Risk bands, thresholds and actions for every scorecard.
+    #[serde(default)]
+    pub risk: Option<RiskRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -208,6 +212,7 @@ pub fn compare(
     req: &CompareRequest,
 ) -> Result<Comparison, PlannerError> {
     check_variant_count(inputs.len())?;
+    let risk = risk_config(req.risk.as_ref())?;
     if let Some(mc) = &req.monte_carlo {
         check_shared_budget(inputs, mc)?;
     }
@@ -230,7 +235,7 @@ pub fn compare(
             .as_ref()
             .map(|s| resource_schedule(graph, s))
             .transpose()?;
-        let mut card = scorecard(graph, &cpm, sched.as_ref(), &report);
+        let mut card = scorecard_with(graph, &cpm, sched.as_ref(), &report, &risk);
         card.monte_carlo = req
             .monte_carlo
             .as_ref()

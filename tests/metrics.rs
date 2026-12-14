@@ -207,3 +207,36 @@ fn scorecard_is_deterministic() {
     ]);
     assert_eq!(card(&g), card(&g));
 }
+
+#[test]
+fn risk_metrics_exclude_milestones_and_zero_duration_deliverables() {
+    // a -> b is critical (4 h); c (1 h) has 3 h float. `gate` takes no
+    // calendar time and `ship` is a milestone: neither is counted.
+    let g = graph(vec![
+        hours("a", &[], 2.0),
+        hours("b", &["a"], 2.0),
+        hours("c", &[], 1.0),
+        dv(
+            "gate",
+            &["c"],
+            json!({"estimated_effort_hours": 1.0, "duration_hours": 0.0}),
+        ),
+        dv("ship", &["b", "gate"], json!({"milestone": true})),
+    ]);
+    let s = card(&g);
+    assert_eq!(s.risk.counts.n, 3, "{:?}", s.risk.counts);
+    assert_eq!((s.risk.counts.critical, s.risk.counts.green), (2, 1));
+    // (4 + 4 + 1) / 12
+    assert_eq!(s.criticality_risk, 9.0 / 12.0);
+    assert_eq!(s.risk.criticality, 0.75);
+    assert_eq!(s.risk.max_float_hours, 3.0);
+}
+
+#[test]
+fn a_plan_of_only_milestones_is_not_applicable() {
+    let g = graph(vec![dv("ship", &[], json!({"milestone": true}))]);
+    let s = card(&g);
+    assert_eq!(s.risk.counts.n, 0);
+    assert_eq!(s.risk_band, "not_applicable");
+    assert_eq!(s.risk.risk_band, "not_applicable");
+}

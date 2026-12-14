@@ -119,7 +119,7 @@ These live in `crates/cpm-planner-core/src/`.
 - `monte_carlo.rs`: seeded PERT sampling over three-point estimates.
 - `compare.rs`: `plan.compare`, the Pareto front and weighted rank of variants.
 - `metrics.rs`: the scorecard, combining `drag.rs` (Devaux DRAG, diameter),
-  `risk.rs` (activity and criticality risk) and `network_health.rs`
+  `risk.rs` (criticality, Fibonacci, activity and geometric activity risk; band and target thresholds) and `network_health.rs`
   (cyclomatic complexity, efficiency) with the schedule and lint.
 - `edits.rs`: structured `GraphEdit`s for `plan.fork`, re-validated after
   application.

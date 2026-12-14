@@ -171,6 +171,10 @@ pub struct OptimizeRequest {
     /// Cap on returned proposals; [`DEFAULT_MAX_PROPOSALS`] when absent.
     #[serde(default)]
     pub max_proposals: Option<usize>,
+    /// When present, the report carries the baseline's risk summary under
+    /// these bands, thresholds and actions.
+    #[serde(default)]
+    pub risk: Option<crate::risk_report::RiskRequest>,
 }
 
 /// What a proposal changes.
@@ -301,6 +305,9 @@ pub struct OptimizeReport {
     /// Candidates beyond [`MAX_CANDIDATES`] or proposals beyond
     /// `max_proposals` were left out.
     pub truncated: bool,
+    /// The baseline's risk summary; only when the request has `risk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<crate::risk_report::RiskSummary>,
 }
 
 /// Propose edits for `graph` without changing it.
@@ -322,8 +329,21 @@ pub fn optimize_with_findings(
     let sim_req = SimulateRequest {
         schedule: req.schedule.clone(),
         monte_carlo: None,
+        risk: None,
     };
     let mut base_sim = simulate(graph, &sim_req)?;
+    let risk = req
+        .risk
+        .as_ref()
+        .map(|r| {
+            let cfg = r.validate()?;
+            let real: Vec<crate::task::Task> = crate::schedule::compute_cpm(graph)?.tasks;
+            Ok::<_, PlannerError>(crate::risk_report::risk_summary(
+                &crate::risk_report::counted_activities(graph, &real),
+                &cfg,
+            ))
+        })
+        .transpose()?;
     base_sim.lint.findings.extend(extra);
     let key = resource_key(&sim_req);
     let baseline = metrics(graph, &base_sim, &key);
@@ -365,6 +385,7 @@ pub fn optimize_with_findings(
         rejected,
         candidates: count,
         truncated,
+        risk,
     })
 }
 
@@ -465,6 +486,7 @@ pub fn validate_edits(
     let sim_req = SimulateRequest {
         schedule: req.schedule.clone(),
         monte_carlo: None,
+        risk: None,
     };
     let base_sim = simulate(graph, &sim_req)?;
     let key = resource_key(&sim_req);

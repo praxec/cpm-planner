@@ -83,6 +83,11 @@ A rejected candidate keeps its edits and every reason. Candidates are generated 
 at `max_proposals` (default 32). Hours are rounded to 0.01 and risk to 0.0001. `truncated` is set
 when either cap drops something.
 
+With a `risk` argument, the report also carries `risk`: the baseline plan's IDesign risk summary
+(criticality, Fibonacci, activity and geometric activity risk, band counts, outliers) and, with
+`risk.actions`, the recommended actions. Candidates are still scored as above; see
+[risk.md](risk.md).
+
 `plan.acquire_cohort` stays the authority for leases and file conflicts. A `parallel_cohort`
 proposal only says the members could run together once forked.
 

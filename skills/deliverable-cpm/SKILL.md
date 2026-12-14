@@ -605,7 +605,9 @@ Design several variants and pick one. Never edit the selected variant to try an 
    Carlo, so P50/P80 become wall-clock hours that include the nights and weekends of people's steps. Read `pareto_optimal`, `rank` and
    `rationale` on each `variants[]` entry, and the top-level `recommended` (with
    `tied_with_recommended` when scores tie; then the pick is only a tie-break). Change the
-   priorities with `weights`.
+   priorities with `weights`. Add `risk: {actions: true}` to see each variant's IDesign risk
+   metrics (`scorecard.risk`). A `high_risk` plan gets a `decompress` action: the hours to move
+   the finish out, and the activities to de-risk.
 6. **Explain the trade-off** to the user before you select, in numbers: what each candidate
    gains, what it costs (effort, risk band, P80), and which assumption it depends on (for
    example, that a worker pool exists). Rejected variants are results too.

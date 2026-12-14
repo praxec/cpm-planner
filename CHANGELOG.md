@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The IDesign risk metrics on every scorecard (`plan.simulate`, `plan.compare`), and on
+  `plan.optimize` when its request has `risk`. A new `risk` object carries criticality, Fibonacci,
+  activity and geometric activity risk, the critical/red/yellow/green counts, the max float, and
+  float outliers. A new `risk` argument on all three tools configures them:
+  - relative or absolute-hour band cut-offs;
+  - the low / target / high band, the divergence trigger and the outlier sigma;
+  - the headline metric;
+  - opt-in recommended `actions`. These are `decompress`, with the hours to move the finish out to
+    reach the target and the activities to de-risk; `compress`; `metrics_diverge`, which reports
+    Fibonacci risk as the tie-breaker; and `float_outlier`.
+
+  See [docs/risk.md](docs/risk.md) (#171).
+
+### Changed
+
+- The risk metrics leave out milestones and zero-duration deliverables. `criticality_risk` can
+  therefore change for plans that have them. `risk_band` is `not_applicable` when no activity is
+  counted, not only when the plan has no deliverables (#171).
+
 ## [0.9.0] - 2026-12-14
 
 ### Added

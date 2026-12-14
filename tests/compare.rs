@@ -47,6 +47,7 @@ fn req(weights: CompareWeights) -> CompareRequest {
         schedule: None,
         monte_carlo: None,
         weights,
+        risk: None,
     }
 }
 

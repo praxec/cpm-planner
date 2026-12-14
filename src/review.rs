@@ -491,6 +491,7 @@ pub async fn review(
     let sim_req = SimulateRequest {
         schedule: req.capacities.clone(),
         monte_carlo: None,
+        risk: None,
     };
     let base = simulate(graph, &sim_req)?;
     let base_makespan = makespan(&base);
