@@ -1587,6 +1587,8 @@ mod tests {
             Err::<(), _>(PlannerError::LockNotHeld {
                 caller_id: "c1".to_string(),
                 deliverable_id: "d1".to_string(),
+                lease: "no_lease".to_string(),
+                next_action: String::new(),
             })
         });
         assert!(matches!(err, Err(PlannerError::LockNotHeld { .. })));

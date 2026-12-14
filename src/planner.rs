@@ -1868,10 +1868,12 @@ impl Planner for BasicCpmPlanner {
             if let Some(lock) = state.locks.get(deliverable_id)
                 && lock.caller_id != *caller_id
             {
-                return Err(PlannerError::LockNotHeld {
-                    caller_id: caller_id.0.clone(),
-                    deliverable_id: deliverable_id.to_string(),
-                });
+                return Err(crate::evidence::lock_not_held(
+                    state,
+                    deliverable_id,
+                    caller_id,
+                    now,
+                ));
             }
 
             let is_complete = matches!(status, DeliverableStatus::Complete);
@@ -1887,10 +1889,12 @@ impl Planner for BasicCpmPlanner {
             if !state.locks.contains_key(deliverable_id)
                 && matches!(previous_status, DeliverableStatus::SupersededRevision)
             {
-                return Err(PlannerError::LockNotHeld {
-                    caller_id: caller_id.0.clone(),
-                    deliverable_id: deliverable_id.to_string(),
-                });
+                return Err(crate::evidence::lock_not_held(
+                    state,
+                    deliverable_id,
+                    caller_id,
+                    now,
+                ));
             }
 
             // No lock and already Complete: only an idempotent Complete is
@@ -1900,10 +1904,12 @@ impl Planner for BasicCpmPlanner {
                 && matches!(previous_status, DeliverableStatus::Complete)
                 && !is_complete
             {
-                return Err(PlannerError::LockNotHeld {
-                    caller_id: caller_id.0.clone(),
-                    deliverable_id: deliverable_id.to_string(),
-                });
+                return Err(crate::evidence::lock_not_held(
+                    state,
+                    deliverable_id,
+                    caller_id,
+                    now,
+                ));
             }
 
             // Evidence scope and closing rules (docs/evidence.md); closing
@@ -2084,21 +2090,21 @@ impl Planner for BasicCpmPlanner {
                 .expect("INVARIANT: planner TTL fits in chrono::Duration");
 
         self.store.mutate_executable_plan(&plan_id, |state| {
-            let lock =
-                state
-                    .locks
-                    .get_mut(deliverable_id)
-                    .ok_or_else(|| PlannerError::LockNotHeld {
-                        caller_id: caller_id.0.clone(),
-                        deliverable_id: deliverable_id.to_string(),
-                    })?;
-
-            if lock.caller_id != *caller_id {
-                return Err(PlannerError::LockNotHeld {
-                    caller_id: caller_id.0.clone(),
-                    deliverable_id: deliverable_id.to_string(),
-                });
+            if state
+                .locks
+                .get(deliverable_id)
+                .is_none_or(|lock| lock.caller_id != *caller_id)
+            {
+                return Err(crate::evidence::lock_not_held(
+                    state,
+                    deliverable_id,
+                    caller_id,
+                    now,
+                ));
             }
+            let Some(lock) = state.locks.get_mut(deliverable_id) else {
+                unreachable!("lock on {deliverable_id} checked present above");
+            };
 
             // TTL already lapsed at the moment of the heartbeat — surface it so
             // the caller knows their work item may have been reclaimed.
@@ -2265,6 +2271,20 @@ impl Planner for BasicCpmPlanner {
     }
 
     async fn accept(&self, req: AcceptRequest) -> Result<(), PlannerError> {
+        self.accept_with_outcome(req).await.map(|_| ())
+    }
+
+    async fn refresh_evidence(
+        &self,
+        req: crate::plan::RefreshEvidenceRequest,
+    ) -> Result<crate::plan::RefreshOutcome, PlannerError> {
+        self.refresh_evidence_impl(req).await
+    }
+
+    async fn accept_with_outcome(
+        &self,
+        req: AcceptRequest,
+    ) -> Result<crate::plan::AcceptOutcome, PlannerError> {
         let mut audit_buf: Vec<AuditEvent> = Vec::new();
         let plan_id = req.plan_id.clone();
         let deliverable_id = req.deliverable_id.as_str();
@@ -2273,7 +2293,7 @@ impl Planner for BasicCpmPlanner {
             record.validate()?;
         }
         let store = &self.store;
-        store.mutate_executable_plan_tx(&plan_id, |tx, state| {
+        let outcome = store.mutate_executable_plan_tx(&plan_id, |tx, state| {
             if !state
                 .graph
                 .deliverables
@@ -2293,14 +2313,23 @@ impl Planner for BasicCpmPlanner {
                 audit_buf.push(make_expired_event(lock, now));
             }
 
-            // Already Complete: idempotent no-op (no state change, no audit).
+            // Already Complete: idempotent no-op (no state change, no audit,
+            // nothing stored); the outcome says so and, for differing
+            // evidence, names plan.refresh_evidence.
             let previous_status = state
                 .statuses
                 .get(deliverable_id)
                 .cloned()
                 .unwrap_or(DeliverableStatus::Pending);
+            let own = crate::ev_store::load_deliverable_evidence(tx, &plan_id, deliverable_id)?;
             if matches!(previous_status, DeliverableStatus::Complete) {
-                return Ok(());
+                return Ok(crate::evidence::accept_noop_outcome(
+                    &plan_id,
+                    deliverable_id,
+                    &req.accepted_by,
+                    &req.evidence,
+                    &own,
+                ));
             }
 
             // ANY live lease needs an explicit override, whoever the
@@ -2361,11 +2390,11 @@ impl Planner for BasicCpmPlanner {
                     state.graph.deliverables.len(),
                 ));
             }
-            Ok(())
+            Ok(crate::evidence::accept_outcome(&own, &req.evidence))
         })?;
 
         self.flush_audit(audit_buf).await;
-        Ok(())
+        Ok(outcome)
     }
 
     async fn force_release(&self, req: ForceReleaseRequest) -> Result<(), PlannerError> {

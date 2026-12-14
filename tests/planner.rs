@@ -348,6 +348,7 @@ async fn mark_status_with_wrong_caller_id_fails_with_lock_not_held() {
         PlannerError::LockNotHeld {
             caller_id,
             deliverable_id,
+            ..
         } => {
             assert_eq!(caller_id, "c2");
             assert_eq!(deliverable_id, "a");

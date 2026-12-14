@@ -13,9 +13,10 @@ use crate::earned_value::{
 };
 use crate::evidence::StoredEvidence;
 use crate::plan::{
-    AcceptRequest, AcquireRequest, Cohort, ComparePlansRequest, ForceReleaseRequest, ForkRequest,
-    HeartbeatRequest, MarkStatusRequest, PlanDefinition, PlanGraph, PlanId, PlanLineSummary,
-    PlanRef, PlanStatus, PlannerError, ReviseRequest, SelectOutcome, SyncOutcome, SyncRequest,
+    AcceptOutcome, AcceptRequest, AcquireRequest, Cohort, ComparePlansRequest, ForceReleaseRequest,
+    ForkRequest, HeartbeatRequest, MarkStatusRequest, PlanDefinition, PlanGraph, PlanId,
+    PlanLineSummary, PlanRef, PlanStatus, PlannerError, RefreshEvidenceRequest, RefreshOutcome,
+    ReviseRequest, SelectOutcome, SyncOutcome, SyncRequest,
 };
 use crate::project::ProjectRoot;
 use crate::revise::RevisionDiff;
@@ -99,6 +100,24 @@ pub trait Planner: Send + Sync {
     /// lease held by another caller is refused (`LOCK_HELD`) unless
     /// `override_lock` is set. Always audited.
     async fn accept(&self, req: AcceptRequest) -> Result<(), PlannerError>;
+
+    /// [`Planner::accept`], reporting what it did: whether the status
+    /// changed, whether the evidence was recorded, the newest evidence
+    /// identity before and after, and, for an accept of a deliverable already
+    /// `Complete` whose evidence differs from the stored newest, the
+    /// `plan.refresh_evidence` call that would record it (the accept itself
+    /// stores nothing).
+    async fn accept_with_outcome(&self, req: AcceptRequest) -> Result<AcceptOutcome, PlannerError>;
+
+    /// Append-only evidence lifecycle of a `Complete` deliverable
+    /// (`plan.refresh_evidence`, docs/evidence.md): record re-verified
+    /// evidence (`refresh`) or withdraw the newest (`invalidate`). Retrying
+    /// the same refresh or invalidation is a no-op; a stale
+    /// `expected_latest` is `EVIDENCE_CONFLICT`. Never changes the status.
+    async fn refresh_evidence(
+        &self,
+        req: RefreshEvidenceRequest,
+    ) -> Result<RefreshOutcome, PlannerError>;
 
     /// Register or update one variant of a named plan line. An unknown
     /// `(project, name, variant)` creates a plan (revision 1; the first

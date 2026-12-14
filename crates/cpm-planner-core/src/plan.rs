@@ -595,10 +595,20 @@ pub enum PlannerError {
     /// The caller invoked an operation that requires holding a lock
     /// (`mark_status`, `heartbeat`) but the lock is held by someone else,
     /// or no lock exists at all.
-    #[error("LOCK_NOT_HELD: caller {caller_id} does not hold lock on {deliverable_id}")]
+    ///
+    /// `lease` says which: `no_lease` (nobody holds one), `held_by_other`
+    /// (a live lease of another caller, named with its expiry) or `expired`
+    /// (a lapsed lease). `next_action` is the one call that moves the
+    /// deliverable on from here.
+    #[error(
+        "LOCK_NOT_HELD: caller {caller_id} does not hold lock on {deliverable_id} ({lease}); \
+         next: {next_action}"
+    )]
     LockNotHeld {
         caller_id: String,
         deliverable_id: String,
+        lease: String,
+        next_action: String,
     },
 
     /// The lock the caller is referencing has passed its TTL. The Planner
@@ -766,26 +776,48 @@ pub enum PlannerError {
     /// A closing call on a deliverable with a declared evidence scope (or a
     /// gate whose candidate holds an identity) carried no record of an
     /// allowed scope, and none is stored for the current definition.
+    ///
+    /// `hint` names what such a record is: its required identity fields and
+    /// a one-line example.
     #[error(
         "EVIDENCE_REQUIRED: deliverable '{deliverable_id}' must be closed with a {scope} \
-         evidence record"
+         evidence record; {hint}"
     )]
     EvidenceRequired {
         deliverable_id: String,
         scope: String,
+        hint: String,
     },
 
     /// A gate's closing record is not current against the newest identity
     /// recorded on its `metadata.candidate`.
+    /// `changed` is `["invalidated"]` when the candidate's newest evidence
+    /// was invalidated. `detail` compares the recorded and candidate values
+    /// and names the next action.
     #[error(
         "EVIDENCE_STALE: deliverable '{deliverable_id}': its evidence does not match candidate \
-         '{candidate}' on: {fields}",
+         '{candidate}' on: {fields}; {detail}",
         fields = changed.join(", ")
     )]
     EvidenceStale {
         deliverable_id: String,
         candidate: String,
         changed: Vec<String>,
+        detail: String,
+    },
+
+    /// `plan.refresh_evidence` carried an `expected_latest` that is not the
+    /// deliverable's newest evidence identity: another refresh won. `latest`
+    /// is the current digest (`none` when there is none).
+    #[error(
+        "EVIDENCE_CONFLICT: deliverable '{deliverable_id}': expected_latest {expected} but its \
+         newest evidence identity is {latest}; next: {next_action}"
+    )]
+    EvidenceConflict {
+        deliverable_id: String,
+        expected: String,
+        latest: String,
+        next_action: String,
     },
 
     /// A request carried a value that is well-typed but out of range for

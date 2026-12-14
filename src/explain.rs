@@ -267,6 +267,14 @@ pub struct NextWorkEntry {
     /// For `file_conflicting`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_conflicts: Vec<FileConflict>,
+    /// For a gate entry, and for `blocked_gate` (of the blocking gate): the
+    /// evidence scope that closes the gate (docs/evidence.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_scope: Option<crate::evidence::Scope>,
+    /// With `required_scope`: the identity fields its closing record must
+    /// carry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_identity_fields: Vec<crate::evidence::IdentityField>,
 }
 
 /// Every incomplete, unleased, not-failed deliverable in exactly one class.
@@ -584,22 +592,40 @@ pub fn build_explanation(
                 | NextWorkClass::ReadyCritical
                 | NextWorkClass::ReadySlack
         );
+        let blocked_by = if ready {
+            None
+        } else {
+            index
+                .blocker_chain(id)
+                .and_then(|c| c.roots.first().map(|r| index.named(r)))
+        };
+        // The gate whose closing evidence this entry is about: the entry
+        // itself, or the gate blocking it.
+        let gate = index
+            .deliverable(id)
+            .filter(|d| crate::evidence::kind_of(d) == crate::evidence::DeliverableKind::Gate)
+            .or_else(|| {
+                (class == NextWorkClass::BlockedGate)
+                    .then(|| blocked_by.as_ref().and_then(|b| index.deliverable(&b.id)))
+                    .flatten()
+            });
+        let required_scope = gate
+            .and_then(|g| crate::evidence::scope_requirement(g).ok())
+            .and_then(|r| r.required);
         NextWorkEntry {
             item: index.item_ref(id),
             float: index.schedule(id).map_or(0.0, |r| r.float),
             next_milestone: index.next_milestone(id).map(|m| index.named(m)),
             action: ready.then(|| index.ready_action(id)),
-            blocked_by: if ready {
-                None
-            } else {
-                index
-                    .blocker_chain(id)
-                    .and_then(|c| c.roots.first().map(|r| index.named(r)))
-            },
+            blocked_by,
             file_conflicts: preview
                 .conflicting
                 .get(id)
                 .map(|v| v.iter().take(limit).cloned().collect())
+                .unwrap_or_default(),
+            required_scope,
+            required_identity_fields: required_scope
+                .map(|s| crate::evidence::required_identity_fields(s).to_vec())
                 .unwrap_or_default(),
         }
     };
@@ -906,7 +932,22 @@ pub fn render_markdown(e: &Explanation) -> String {
                     (None, Some(b)) => format!(" ← `{}`", b.id),
                     (None, None) => String::new(),
                 };
-                format!("{}{extra}", label(&n.item.id, &n.item.title))
+                let closes = n.required_scope.map_or_else(String::new, |scope| {
+                    let fields: Vec<&str> = n
+                        .required_identity_fields
+                        .iter()
+                        .map(|f| f.as_str())
+                        .collect();
+                    if fields.is_empty() {
+                        format!(" (gate closes with a {scope} record)")
+                    } else {
+                        format!(
+                            " (gate closes with a {scope} record: {})",
+                            fields.join(", ")
+                        )
+                    }
+                });
+                format!("{}{extra}{closes}", label(&n.item.id, &n.item.title))
             })
             .collect();
         out.push_str(&format!(
