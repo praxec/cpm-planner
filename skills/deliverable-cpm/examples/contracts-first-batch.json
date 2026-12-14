@@ -1,15 +1,36 @@
 {
   "deliverables": [
     {
-      "id": "batch-design",
+      "id": "ux-design",
       "owned_files": [
-        "docs/design/checkout-batch.md"
+        "docs/design/checkout-ux.md"
       ],
       "prerequisites": [],
       "estimated_effort_hours": 2.0,
       "earning_rule": "fifty_fifty",
       "metadata": {
-        "artifact": "docs/design/checkout-batch.md: module boundaries, seams and the decisions every lane follows",
+        "artifact": "docs/design/checkout-ux.md: checkout screens, states and the data each screen needs (the API consumer's needs)",
+        "owner": "frontier",
+        "verify": [
+          "markdown link check on docs/design/checkout-ux.md"
+        ]
+      }
+    },
+    {
+      "id": "batch-design",
+      "owned_files": [
+        "docs/design/checkout-batch.md"
+      ],
+      "prerequisites": [
+        {
+          "id": "ux-design",
+          "consumes": "docs/design/checkout-ux.md: the data each screen needs"
+        }
+      ],
+      "estimated_effort_hours": 2.0,
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "artifact": "docs/design/checkout-batch.md: modules by volatility (protected orders core, payments ACL, API mapping, front end), seams and the decisions every lane follows",
         "owner": "frontier",
         "verify": [
           "markdown link check on docs/design/checkout-batch.md"
@@ -17,19 +38,41 @@
       }
     },
     {
+      "id": "contract-review",
+      "owned_files": [
+        "docs/design/checkout-contract-review.md"
+      ],
+      "prerequisites": [
+        {
+          "id": "batch-design",
+          "consumes": "docs/design/checkout-batch.md: modules, volatilities and seams"
+        }
+      ],
+      "estimated_effort_hours": 1.0,
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "artifact": "docs/design/checkout-contract-review.md: the volatility each module encapsulates, SOLID and component-principle checks per seam, and the change scenarios each tested to land in one module",
+        "owner": "frontier",
+        "kind": "review",
+        "verify": [
+          "markdown link check on docs/design/checkout-contract-review.md"
+        ]
+      }
+    },
+    {
       "id": "batch-contracts",
       "owned_files": [
-        "contracts/orders-api.yaml",
-        "contracts/billing-events.yaml",
-        "contracts/tests/orders-api.contract.test.ts",
-        "contracts/tests/billing-events.contract.test.ts",
+        "contracts/checkout-api.yaml",
+        "contracts/payments-port.ts",
+        "contracts/tests/checkout-api.contract.test.ts",
+        "contracts/tests/payments-port.contract.test.ts",
         "contracts/fixtures/orders.json",
         "src/routes/registry.ts"
       ],
       "prerequisites": [
         {
-          "id": "batch-design",
-          "consumes": "docs/design/checkout-batch.md: seams and module boundaries"
+          "id": "contract-review",
+          "consumes": "docs/design/checkout-contract-review.md: approved module boundaries and seams"
         }
       ],
       "estimate": {
@@ -39,7 +82,7 @@
       },
       "earning_rule": "fifty_fifty",
       "metadata": {
-        "artifact": "frozen contracts with consumer-driven contract tests, fixtures, and every shared registry row as a stub",
+        "artifact": "frozen contracts: the checkout API (OpenAPI with generated client and mock), the core's payments port, consumer-driven contract tests, fixtures, and every shared registry row as a stub",
         "owner": "frontier",
         "contract": true,
         "verify": [
@@ -48,16 +91,16 @@
       }
     },
     {
-      "id": "orders-api",
+      "id": "orders-core",
       "owned_files": [
-        "services/orders-api/src/handlers.ts",
-        "services/orders-api/src/store.ts",
-        "services/orders-api/test/handlers.test.ts"
+        "services/checkout/src/core/orders.ts",
+        "services/checkout/src/core/pricing.ts",
+        "services/checkout/test/core/orders.test.ts"
       ],
       "prerequisites": [
         {
           "id": "batch-contracts",
-          "consumes": "contracts/orders-api.yaml: Order, CreateOrder",
+          "consumes": "contracts/payments-port.ts: PaymentsPort; contracts/checkout-api.yaml: Order",
           "kind": "interface"
         }
       ],
@@ -68,52 +111,23 @@
       },
       "earning_rule": "weighted",
       "metadata": {
-        "artifact": "module head of the orders-api child plan: producer side of the orders seam, module build and tests green",
+        "artifact": "protected orders core: the business rules, behind the payments port, with no external or API types",
         "owner": "agent",
-        "child_plan": "orders-api",
         "verify": [
-          "npm test -- services/orders-api"
+          "npm test -- services/checkout/test/core"
         ]
       }
     },
     {
-      "id": "ui-checkout",
+      "id": "payments-acl",
       "owned_files": [
-        "web/src/checkout/CheckoutPage.tsx",
-        "web/src/checkout/useCheckout.ts",
-        "web/src/checkout/CheckoutPage.test.tsx"
+        "services/checkout/src/adapters/payments-gateway.ts",
+        "services/checkout/test/adapters/payments-gateway.test.ts"
       ],
       "prerequisites": [
         {
           "id": "batch-contracts",
-          "consumes": "contracts/fixtures/orders.json and the generated orders client",
-          "kind": "interface"
-        }
-      ],
-      "estimate": {
-        "optimistic": 4.0,
-        "likely": 6.0,
-        "pessimistic": 10.0
-      },
-      "earning_rule": "fifty_fifty",
-      "metadata": {
-        "artifact": "consumer side of the orders seam, built against the contract fixtures, targeted tests green",
-        "owner": "worker",
-        "verify": [
-          "npm test -- web/src/checkout"
-        ]
-      }
-    },
-    {
-      "id": "billing-module",
-      "owned_files": [
-        "services/billing/src/invoice.ts",
-        "services/billing/test/invoice.test.ts"
-      ],
-      "prerequisites": [
-        {
-          "id": "batch-contracts",
-          "consumes": "contracts/billing-events.yaml: OrderPlaced",
+          "consumes": "contracts/payments-port.ts: PaymentsPort",
           "kind": "interface"
         }
       ],
@@ -124,58 +138,114 @@
       },
       "earning_rule": "fifty_fifty",
       "metadata": {
-        "artifact": "consumer side of the billing seam, built against the event contract, targeted tests green",
+        "artifact": "anti-corruption adapter: the external payment service behind the core's payments port, translation only",
         "owner": "worker",
         "verify": [
-          "npm test -- services/billing"
+          "npm test -- services/checkout/test/adapters"
         ]
       }
     },
     {
-      "id": "orders-seam-check",
+      "id": "api-mapping",
       "owned_files": [
-        "reports/seams/orders.md"
+        "services/checkout/src/api/handlers.ts",
+        "services/checkout/src/api/mapping.ts",
+        "services/checkout/test/api/handlers.test.ts"
       ],
       "prerequisites": [
         {
-          "id": "orders-api",
-          "consumes": "services/orders-api/src/handlers.ts"
+          "id": "batch-contracts",
+          "consumes": "contracts/checkout-api.yaml: Order, CreateOrder",
+          "kind": "interface"
+        }
+      ],
+      "estimate": {
+        "optimistic": 3.0,
+        "likely": 5.0,
+        "pessimistic": 8.0
+      },
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "artifact": "API mapping module: checkout API handlers translating between the public contract and the core, no business rules",
+        "owner": "worker",
+        "verify": [
+          "npm test -- services/checkout/test/api"
+        ]
+      }
+    },
+    {
+      "id": "frontend",
+      "owned_files": [
+        "web/src/checkout/CheckoutPage.tsx",
+        "web/src/checkout/useCheckout.ts",
+        "web/src/checkout/CheckoutPage.test.tsx"
+      ],
+      "prerequisites": [
+        {
+          "id": "batch-contracts",
+          "consumes": "contracts/checkout-api.yaml: the generated checkout client and its mock",
+          "kind": "interface"
+        }
+      ],
+      "estimate": {
+        "optimistic": 4.0,
+        "likely": 6.0,
+        "pessimistic": 10.0
+      },
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "artifact": "front-end checkout module built against the generated client and mock, targeted tests green",
+        "owner": "worker",
+        "verify": [
+          "npm test -- web/src/checkout"
+        ]
+      }
+    },
+    {
+      "id": "api-seam-check",
+      "owned_files": [
+        "reports/seams/checkout-api.md"
+      ],
+      "prerequisites": [
+        {
+          "id": "api-mapping",
+          "consumes": "services/checkout/src/api/handlers.ts"
         },
         {
-          "id": "ui-checkout",
+          "id": "frontend",
           "consumes": "web/src/checkout/useCheckout.ts"
         }
       ],
       "estimated_effort_hours": 0.5,
       "metadata": {
-        "artifact": "reports/seams/orders.md: the orders contract test passing against both sides",
+        "artifact": "reports/seams/checkout-api.md: the checkout API contract test passing against producer and consumer",
         "owner": "agent",
         "verify": [
-          "npm test -- contracts/tests/orders-api.contract.test.ts"
+          "npm test -- contracts/tests/checkout-api.contract.test.ts"
         ]
       }
     },
     {
-      "id": "billing-seam-check",
+      "id": "payments-seam-check",
       "owned_files": [
-        "reports/seams/billing.md"
+        "reports/seams/payments.md"
       ],
       "prerequisites": [
         {
-          "id": "orders-api",
-          "consumes": "services/orders-api/src/store.ts: OrderPlaced publisher"
+          "id": "orders-core",
+          "consumes": "services/checkout/src/core/orders.ts: PaymentsPort calls"
         },
         {
-          "id": "billing-module",
-          "consumes": "services/billing/src/invoice.ts"
+          "id": "payments-acl",
+          "consumes": "services/checkout/src/adapters/payments-gateway.ts"
         }
       ],
       "estimated_effort_hours": 0.5,
       "metadata": {
-        "artifact": "reports/seams/billing.md: the billing contract test passing against both sides",
+        "artifact": "reports/seams/payments.md: the payments port contract test passing against the core and its adapter",
         "owner": "agent",
         "verify": [
-          "npm test -- contracts/tests/billing-events.contract.test.ts"
+          "npm test -- contracts/tests/payments-port.contract.test.ts"
         ]
       }
     },
@@ -189,12 +259,12 @@
       ],
       "prerequisites": [
         {
-          "id": "orders-seam-check",
-          "consumes": "reports/seams/orders.md"
+          "id": "api-seam-check",
+          "consumes": "reports/seams/checkout-api.md"
         },
         {
-          "id": "billing-seam-check",
-          "consumes": "reports/seams/billing.md"
+          "id": "payments-seam-check",
+          "consumes": "reports/seams/payments.md"
         }
       ],
       "estimated_effort_hours": 1.0,

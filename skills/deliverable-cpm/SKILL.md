@@ -286,7 +286,9 @@ design ───► contracts ──┬──► lane A (producer) ──┐
                                                       deploy ◄── merge ◄── ONE PR ◄─────┘
 ```
 
-1. **Design** (frontier model): module boundaries, seams, decisions every lane follows.
+1. **Design** (frontier model): UX design, then module boundaries by volatility, seams and the
+   decisions every lane follows, then a contract review
+   ([Design modules and contracts first](#design-modules-and-contracts-first)).
 2. **Contracts** (frontier model, `metadata.contract: true`): the framework every change follows.
    Frozen API and module contracts, consumer-driven contract tests and fixtures (or generated
    stubs), every shared registry row as a stub, and allocated id ranges. This is what lets the
@@ -316,6 +318,39 @@ with float go to the commodity worker pool (`worker`), but only when a deliverab
 its queue delay in that pool; otherwise pool saturation eats the float and lengthens the schedule.
 Check it on the levelled schedule (`plan.schedule` with the pool's real capacity), not on
 unlevelled float.
+
+### Design modules and contracts first
+
+A module boundary on the wrong axis leaks every later change across modules and collapses the
+plan's parallelism into rework. The design and contract deliverables apply these rules, and a
+review deliverable checks them before any lane consumes a contract.
+1. **Decompose by volatility, not by function** (Löwy, *Righting Software*). Each first-order
+   module encapsulates one area of likely change: what changes for the same customer over time,
+   and what changes across many customers at once.
+2. **Volatility is not variability.** Today's cases (types, options, branches) are handled inside
+   a module and never draw a boundary. For each module the design names the volatility it holds;
+   reject boundaries that only separate variants.
+3. **Contracts are the stable part.** Apply SOLID at each seam and the component principles to the
+   module set: REP, CCP, CRP, ADP (the module graph is acyclic), SDP (depend toward stability), SAP
+   (stable modules are abstract). A likely change lands inside one module; no implementation type
+   crosses a contract.
+4. **The front end is a first-order module.** UX design is its own deliverable and drives the API
+   contract (UI needs → OpenAPI → generated client and mock). Front end and back end then build in
+   parallel against that contract, with a producer/consumer seam check at fan-in.
+5. **Contract review is a deliverable.** A frontier-owned review, a prerequisite of the contract
+   deliverable, checks rules 1–3 and 6 and records each module's volatility and the change
+   scenarios it was tested against ("this change lands in one module"). `CONTRACT_UNREVIEWED`
+   flags a contract with three or more interface consumers and no review prerequisite.
+6. **Coarse modules: a protected core with anti-corruption layers at the edges.** Business logic
+   lives in a few volatility-decomposed core modules. Everything else reaches the core through
+   ACL modules: one adapter per external system or service family, and one mapping module from
+   the core to the public API. Adapters and mappers translate and hold no business rules, so an
+   external or API change stops at its ACL. Prefer a few coarse modules: fine-grained ones
+   multiply contracts, seams and fan-in cost without containing more change.
+
+`plan.lint` and `plan.status` report each contract's blast radius (how many deliverables a change
+to it reopens) and seams with no consumer or one side only: the contract with the widest blast
+radius must be the most stable and most abstract.
 
 ### Vet before you lint
 
