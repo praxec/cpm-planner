@@ -62,10 +62,21 @@ Rules:
 - **Mark work no agent may lease** (owner decisions, manual sign-off) with
   `metadata.kind: "manual"`. It is closed with `plan.accept`. Declare who signs with
   `metadata.evidence_scope`: `manual_approval` for an owner inside the team,
-  `external_signoff` for a party outside it (section 7).
+  `external_signoff` for a party outside it (section 7). Only a decision, a sign-off, a
+  protected-path commit, a GUI-only step or credential custody stays `manual`. Work a script, CI
+  or an agent can do is never `manual`, and an agent-owned deliverable is never `kind: "manual"`.
+  A merge, promotion or release that a standing approval already covers (auto-merge,
+  merge-when-green) is a `gate` with `evidence_scope` `merge` or `publish`, owned by `ci`, that
+  consumes the decision record. Collect the remaining decisions in one front-loaded decision
+  deliverable instead of scattering them, and don't record the same authorisation twice.
 - **Group steps one agent should carry** with `metadata.thread` ([Threads](#threads)).
 - **List `owned_files` exactly**: the paths the implementer will write. Leases never hand out
-  two deliverables with conflicting claims at the same time.
+  two deliverables with conflicting claims at the same time. Every executable work deliverable
+  claims real, rooted, bounded files: repo-relative paths from the project root, never `[]`,
+  never a fragment that matches nothing (`hooks/**`, `Contracts/`), never a placeholder
+  (`<module>/...`), never a whole tier or service directory. Lint, optimize and leases read only
+  `owned_files`: an empty claim hides every overlap, and a whole-tier claim collides with
+  everything.
 - **Estimate effort.** Use `estimated_effort_hours`, or a three-point `estimate`
   `{optimistic, likely, pessimistic}` where you're unsure. Monte Carlo only samples the
   estimate when neither `estimated_effort_hours` nor `duration_hours` is set.
@@ -92,7 +103,17 @@ prerequisite on B:
 { "id": "A", "consumes": "request/response schema", "kind": "interface" }
 ```
 
-- `consumes` says what is handed over. An edge without it is a lint warning.
+- `consumes` says what is handed over, in words a reviewer or script can check against the
+  producer: a path in its `owned_files`, a type, operation or schema its contract declares, a
+  released artifact, or a decision record it writes. An edge without `consumes` is a lint warning;
+  an edge whose `consumes` names nothing the producer makes is a false edge even when lint is
+  clean. Never copy the producer's `metadata.artifact` text into `consumes`, and never append the
+  consumer's id to make repeated text look unique.
+- The graph is a directed acyclic graph. A repair or fix loop is never an edge back to an earlier
+  deliverable: iterate inside one deliverable, or unroll the loop as `fix-wave-N` (parallel fixes
+  that consume the failed run's failure list) → `integration-wave-N+1` (the re-run gate), adding
+  each round only when the failure list it consumes exists. A merge or split that would close a
+  loop is not a valid move.
 - `kind` labels what is consumed. Both kinds are finish-to-start: B can't start until A is
   complete, so an interface edge does not let B overlap A.
   - `artifact` (the default): B consumes A's finished output.
@@ -106,11 +127,25 @@ prerequisite on B:
 If nothing is consumed, there is no edge. **Edges are physical hand-overs only.** "Only one
 agent is free" is not a dependency: capacity belongs in `plan.schedule`, where it can change
 without rewriting the graph. An edge that encodes it turns a worker limit into a false critical
-path, and lint flags the common wordings as `RESOURCE_CONSTRAINT_EDGE`.
+path, and lint flags the common wordings as `RESOURCE_CONSTRAINT_EDGE`. The same holds for any
+one-at-a-time tool ("one codegen run at a time", "one writer at a time"): it is a capacity.
+
+**Shared files are claims, never edges.** When several deliverables add rows to one registration
+file (a route table, a dependency-injection registry, an allowlist, an id list), give each an
+`{path, mode: "append"}` or region claim, or let the contract deliverable write every shared row
+as a stub before fan-out. Allocate id ranges in the contract too, never "the next free id after
+X". Ordering lanes for a file serialises them and hides the real hand-over. Don't mix an
+exclusive claim and append claims on one file.
 
 **Common false edges:**
 - "A should happen first" with nothing consumed, such as publishing a pipeline before its
   content exists;
+- a branch base: "cut after X", "X merged into the integration branch", "main holds X", "builds
+  on the integrated chain". Lanes branch from the contract commit and the fan-in merges them;
+- a "depends on" row copied from a planning document to every sibling lane (four editors that all
+  "need" a component only two of them render). Check each against the producer's files;
+- a placeholder for another plan line's work (`ext-*`). Lines never wait inside a plan; see
+  [Modules and child plans](#modules-and-child-plans);
 - two deliverables in the same repo that don't touch the same files;
 - a gate that lists every upstream deliverable. Keep only the direct ones; the rest are
   implied, and lint flags them as `REDUNDANT_EDGE`.
@@ -128,14 +163,15 @@ path, and lint flags the common wordings as `RESOURCE_CONSTRAINT_EDGE`.
 ## 3. Author the file, lint until clean
 
 1. Write `.cpm-planner/plans/<name>/<variant>.json`. Use `main` as the first variant.
-2. Run `plan.lint {path: ".cpm-planner/plans/<name>/main.json"}`.
-3. Fix every finding, then lint again. Repeat until `clean` is true. Don't work around a
+2. Vet the graph ([Vet before you lint](#vet-before-you-lint)).
+3. Run `plan.lint {path: ".cpm-planner/plans/<name>/main.json"}`.
+4. Fix every finding, then lint again. Repeat until `clean` is true. Don't work around a
    finding.
 
 | Code | Severity | Fix |
 |---|---|---|
 | `TOO_MANY_DELIVERABLES` | error | keep the plan to at most 5000 deliverables; split it into several plan lines |
-| `CYCLE` | error | break the loop it lists; one of those edges is not real consumption |
+| `CYCLE` | error | the graph must be a DAG: if the loop is iteration, keep it inside one deliverable or unroll it as `fix-wave-N` → `integration-wave-N+1`; otherwise one of those edges is not real consumption |
 | `UNKNOWN_PREREQUISITE`, `DUPLICATE_ID`, `RESERVED_ID`, `INVALID_VALUE` | error | fix the id or value (`__start__` and `__finish__` are reserved) |
 | `UNORDERED_FILE_OVERLAP` | error | order the two deliverables, split the file, or make every claim `{path, mode: "append"}` |
 | `REDUNDANT_EDGE` | warning | delete the edge; another path already implies it |
@@ -227,6 +263,110 @@ declare a scope. Keep one operation per deliverable: an approval, sign-off, merg
 folded into a work or gate deliverable is `SCOPE_FOLDED`. Reuse evidence across commits only when the
 whole identity is identical ([docs/evidence.md](https://github.com/praxec/cpm-planner/blob/main/docs/evidence.md)). Native release workflows compile to the same idea through `delivery_gates`; see
 [docs/release-workflows.md](https://github.com/praxec/cpm-planner/blob/main/docs/release-workflows.md).
+
+### Default template: contracts-first batch
+
+Start every software batch from this shape unless a concrete reason says otherwise. It minimises
+pull requests (one per batch) and maximises parallel coding.
+
+```text
+design ───► contracts ──┬──► lane A (producer) ──┐
+(frontier)  (frontier,  ├──► lane B (consumer) ──┼──► seam checks ──► candidate ──► remote build,
+            frozen)     └──► lane C ...        ──┘    (one per seam)    (union)        test, repair
+                                                                                        │
+                                                      deploy ◄── merge ◄── ONE PR ◄─────┘
+```
+
+1. **Design** (frontier model): module boundaries, seams, decisions every lane follows.
+2. **Contracts** (frontier model, `metadata.contract: true`): the framework every change follows.
+   Frozen API and module contracts, consumer-driven contract tests and fixtures (or generated
+   stubs), every shared registry row as a stub, and allocated id ranges. This is what lets the
+   lanes run in parallel.
+3. **Fan out** parallel coding lanes, each with an `interface` edge to the contract, each
+   delivering into one integration branch. Lanes run focused checks only (`metadata.verify`); no
+   full build or test runs until every coding deliverable is in.
+4. **Fan in** ([Fan-out and fan-in](#fan-out-and-fan-in)): one seam check per seam, then one
+   integration candidate.
+5. **Build, test and repair** on remote machines as one gate; repair rounds are unrolled
+   `fix-wave-N` → `integration-wave-N+1` (section 2).
+6. **One PR → merge → deploy**, as gates.
+
+[examples/contracts-first-batch.json](examples/contracts-first-batch.json) is this template as a
+lint-clean parent plan.
+
+**Two tiers.** The parent plan is design → module and API contracts → one deliverable per module →
+parent fan-in gate → PR → merge → deploy. Each large module gets a child plan with the same shape
+at file level: module design and contract refinement inside the parent contract → parallel file
+lanes into the module's integration branch → module build, test and repair (focused, remote) → its
+head handed to the parent fan-in. Children never open PRs; the parent does
+([Modules and child plans](#modules-and-child-plans)).
+
+**Route models by float.** Design and contracts go to the frontier model (`metadata.owner`
+`frontier`). Critical-path deliverables go to the default harness model (`agent`). Deliverables
+with float go to the commodity worker pool (`worker`), but only when a deliverable's float exceeds
+its queue delay in that pool; otherwise pool saturation eats the float and lengthens the schedule.
+Check it on the levelled schedule (`plan.schedule` with the pool's real capacity), not on
+unlevelled float.
+
+### Vet before you lint
+
+Lint reads the words you wrote: it never checks that the producer owns what `consumes` names, and
+it sees one plan line at a time. A clean lint is not a vetted graph. Before linting, and again
+before every sync, walk every edge and every work deliverable across all active plan lines:
+- **each edge** resolves to an artifact the producer makes (section 2). Classify the rest as a
+  branch base, a capacity, a shared file, a copied row or stale, and remove or remodel it;
+- **each work deliverable** claims rooted, bounded files (section 1);
+- **no file** is claimed by two active lines unless both claims are append or region claims;
+- **no manual item** is agent work or a merge a standing approval already covers (section 1);
+- **no deliverable** stands in for another line's work, and none is complete while the line it
+  says is merged still has a pending gate.
+
+### Modules and child plans
+
+Decompose by module first, in the two tiers of the
+[default template](#default-template-contracts-first-batch).
+- **The parent plan** holds design → module and API contracts → one implementation deliverable per
+  module → fan-in gate → PR → merge → deploy. A deliverable is one module's change, not a vertical
+  slice that edits several modules. Cross-module seams, shared registries, allowlists and id
+  ranges belong to the contract deliverable.
+- **Each large module** (more than one agent thread of work) gets a child plan for its file-level
+  work. The parent node for that module has edges only at contract boundaries: an `interface`
+  edge to the contract and an edge into the fan-in. The child's own file order never becomes a
+  parent edge.
+
+cpm-planner does not express child plans yet
+([#154](https://github.com/praxec/cpm-planner/issues/154)). Until it does: give each child its
+own plan line, have the parent's module node name that line in its metadata and artifact, and
+vet every line together (above) before syncing any of them. The parent node's duration is your
+estimate of the child's levelled makespan; update it when the child changes.
+
+The gain is mainly correctness and visibility: fewer false edges, file collisions that lint can
+see, and a parent graph small enough to reason about. The schedule gain is modest when the
+critical path sits inside one module, because that module's child plan still sets the makespan.
+
+### Fan-out and fan-in
+
+Parallel work only stays parallel if both ends are designed for it.
+1. **Split every contract seam.** The producer side and the consumer side of a seam are separate
+   deliverables that run in parallel against the frozen contract. The contract deliverable also
+   ships the shared contract test and fixtures (consumer-driven), or generated stubs, so neither
+   side waits for the other.
+2. **Check each seam on its own.** Each seam gets one small seam-check deliverable that consumes
+   both sides and runs the contract test. It is cheap and constant-size, and it finds mismatches
+   before the big fan-in instead of inside it.
+3. **Fan in as a union, not a caravan.** Lanes write disjoint files (append or region claims, and
+   rows the contract owns). Each lane's exit criterion includes a merge-cleanliness check: a
+   `git merge-tree`-style dry run against the integration base plus every other lane's claimed
+   files. Integration is then an order-independent union (one octopus merge or tree union) plus
+   one gate, and its effort is constant, not proportional to the lane count. Lanes never build on
+   the integration branch while other lanes are still landing.
+4. **Fan in hierarchically for big batches.** Each module or child plan integrates its own lanes in
+   parallel with the other modules, and the parent integrates the module heads, so the fan-in is a
+   tree rather than one serial queue.
+
+Each of these is a caravan, so remodel it: an integration deliverable whose estimate grows with
+the lane count; edges such as "builds on the integrated chain"; a single integrator pool of 1
+that merges N branches one by one.
 
 ### Threads
 
@@ -343,6 +483,12 @@ Design several variants and pick one. Never edit the selected variant to try an 
    interface contract, interface edge and owned file. Read `deltas` (`after − before`, so negative
    is better), `score`, `rationale`, `preserved` and `trade_offs`, and `rejected` with its
    `reasons`. Optimize suggests; you still decide whether each edge really hands nothing over.
+   **Optimize only finds defects the author already labelled.** It proposes removing only edges
+   lint flags, and merges only deliverables that claim the same file. An edge with
+   specific-sounding `consumes`, or a deliverable with no `owned_files`, is invisible to it, so an
+   empty `proposals` list never means "no false edges". Vet first
+   ([Vet before you lint](#vet-before-you-lint)), then optimize. A proposal that would close a
+   loop is invalid, not a near miss: the graph stays a DAG.
 2. **Review (optional, AI).** Run `plan.review {path, capacities}` after optimize, for judgments
    the graph cannot make alone (whether an edge that names an artifact is still unnecessary, which
    crash technique fits). It sends one batched request

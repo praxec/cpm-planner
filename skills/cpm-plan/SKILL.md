@@ -27,13 +27,18 @@ The only definition is `.cpm-planner/plans/<name>/main.json`, relative to the pr
 - every deliverable is an inspectable artifact, named in `metadata.artifact`; turn activities
   ("review", "gate") into what they produce, and fold acceptance review into what it accepts;
 - `metadata.owner` is the executor class (`agent`, `worker`, `owner`, ...); `metadata.kind:
-  "manual"` is work no agent may lease (closed with `plan.accept`); acceptance points are `"milestone": true`;
-- `owned_files` lists exactly the paths the implementer writes;
+  "manual"` is work no agent may lease (closed with `plan.accept`); acceptance points are `"milestone": true`.
+  Agent work is never `manual`; a merge a standing approval covers is a `merge` gate;
+- `owned_files` lists exactly the paths the implementer writes: rooted, bounded, never `[]` on work;
 - effort is `estimated_effort_hours`, or a three-point `estimate` `{optimistic, likely, pessimistic}`;
 - `earning_rule`: `zero_hundred` for 2 h or less, `fifty_fifty` or `weighted` for longer;
-- an edge exists only when B consumes something A produces:
-  `{"id": "A", "consumes": "request/response schema", "kind": "interface"}` (`interface` needs
+- an edge exists only when B consumes something A produces, and `consumes` names it: a path in A's
+  `owned_files`, a type in A's contract, a released artifact or a decision record:
+  `{"id": "A", "consumes": "orders-api.yaml: Order", "kind": "interface"}` (`interface` needs
   `metadata.contract: true` on A). Both kinds are finish-to-start; `lag_hours` is a minimum wait.
+  A branch base, "builds on X", a copied "depends on" row, a shared file (claim it `{path, mode:
+  "append"}`) or a one-at-a-time tool (a capacity) is never an edge;
+- the graph is a DAG: iterate inside a deliverable, or unroll as `fix-wave-N` → `integration-wave-N+1`.
 
 ### Code in bulk; put heavy work in gates
 
@@ -48,13 +53,18 @@ deliverable: an approval or sign-off is its own `manual` deliverable with `evide
 `manual_approval` (owners in the team) or `external_signoff` (a party outside it). A milestone that
 is also a gate follows the gate rules.
 
-Shape: work → integration candidate (one build and lint on the merged tree) → regression gate → PR
-and release. Default to **one wave**; add a boundary only for a concrete `metadata.boundary_reason`
-(a released artifact consumed later, a human decision that changes scope, an irreversible migration,
-a trust boundary). Edges are physical hand-overs only; worker limits go in `plan.schedule`. Examples:
-[milestone-plan.json](../deliverable-cpm/examples/milestone-plan.json),
-[small-plan.json](../deliverable-cpm/examples/small-plan.json); method in
-[deliverable-cpm](../deliverable-cpm/SKILL.md#software-delivery-code-in-bulk-gate-at-milestones).
+Default shape, the **contracts-first batch**: design → frozen contracts (with contract tests,
+fixtures and every shared registry row) → parallel lanes into one integration branch, focused checks
+only → one seam check per seam → integration candidate (an order-free union) → remote build, test and
+repair gate → one PR → merge → deploy. Large modules get a child plan of the same shape; children
+never open PRs. Route design and contracts to the frontier model, critical work to the default
+model, and work to the worker pool only when its levelled float exceeds the pool's queue delay.
+Default to **one wave**; add a boundary only for a concrete `metadata.boundary_reason` (a released
+artifact consumed later, a human decision that changes scope, an irreversible migration, a trust
+boundary). Worker limits go in `plan.schedule`. Template, fan-in rules and caravan smells:
+[contracts-first batch](../deliverable-cpm/SKILL.md#default-template-contracts-first-batch),
+[fan-out and fan-in](../deliverable-cpm/SKILL.md#fan-out-and-fan-in),
+[contracts-first-batch.json](../deliverable-cpm/examples/contracts-first-batch.json).
 
 ### Size deliverables per thread
 
@@ -66,14 +76,16 @@ order; leasing offers the next step to the agent that finished the last ([thread
 - A thread is one dependency chain; leave parallel work unthreaded or in other threads.
 - Name threads by the line of work (`evidence`, `lint`), never by the agent.
 
-## 2. Lint until clean
+## 2. Vet, then lint until clean
 
-`plan.lint {"path": ".cpm-planner/plans/<name>/main.json"}`. Fix every finding and lint again until
+Lint reads only the words you wrote, one line at a time. First vet every edge and claim across all
+active lines ([checklist](../deliverable-cpm/SKILL.md#vet-before-you-lint)). Then
+`plan.lint {"path": ".cpm-planner/plans/<name>/main.json"}`; fix every finding and lint again until
 `clean` is true. Never work around a finding.
 
 | Code | Fix |
 |---|---|
-| `CYCLE` | break the loop it lists; one edge is not real consumption |
+| `CYCLE` | the graph is a DAG: unroll iteration as `fix-wave-N` → `integration-wave-N+1`, or drop the edge that consumes nothing |
 | `UNKNOWN_PREREQUISITE`, `DUPLICATE_ID`, `RESERVED_ID`, `INVALID_VALUE` | fix the id or value |
 | `UNORDERED_FILE_OVERLAP` | order the two, split the file, or make every claim `{path, mode: "append"}` |
 | `TOO_MANY_DELIVERABLES` | at most 5000; split into several plan lines |
@@ -134,3 +146,5 @@ plan.schedule {"plan_id": "<plan_id>", "capacities": {"agent": 3, "owner": 1},
 - Planner refusals come back as JSON-RPC `-32603` internal errors; the message names the code.
 - Monte Carlo on point estimates has no spread, so P80 equals the deterministic makespan.
 - A false edge lengthens the critical path; a missing edge shows up later as rework.
+- Child plans are not expressible yet ([#154](https://github.com/praxec/cpm-planner/issues/154)):
+  give each its own line, name it on the parent's module node, and vet all lines before syncing.

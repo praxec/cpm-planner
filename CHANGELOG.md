@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Skills: modeling poka-yoke for plan authors. `deliverable-cpm` names the **contracts-first batch**
+  as the default template (both tiers, model routing by levelled float) with a lint-clean
+  `examples/contracts-first-batch.json`, and adds "Vet before you lint", "Modules and child plans"
+  and "Fan-out and fan-in" (contract split, seam checks, caravan-free fan-in). The graph must be a
+  DAG (iteration unrolled as `fix-wave-N` → `integration-wave-N+1`); every `consumes` names an
+  artifact the producer makes; work claims rooted, bounded files; shared files are append or region
+  claims, never edges; capacity limits stay in `plan.schedule`; merges a standing approval covers
+  are gates; optimize finds only defects the author already labelled. `cpm-plan`, `cpm-improve`
+  and `cpm-revise` carry the short form (#151, #154, #155, #156, #157, #158).
+
 ## [0.8.0] - 2026-11-13
 
 ### Added
