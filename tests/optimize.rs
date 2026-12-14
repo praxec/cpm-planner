@@ -767,10 +767,27 @@ fn branch_base_edges_yield_a_parallel_cohort() {
     );
 }
 
+/// The chain of [`branch_chain_plan`] with neutral `consumes` text, so the
+/// real lint adds no `BRANCH_BASE_EDGE` of its own.
+fn neutral_chain_plan() -> PlanGraph {
+    graph(json!([
+        {"id": "a", "owned_files": ["src/a.rs"], "prerequisites": [],
+         "estimated_effort_hours": 2.0, "metadata": {"artifact": "module a"}},
+        {"id": "b", "owned_files": ["src/b.rs"],
+         "prerequisites": [{"id": "a", "consumes": "src/a.rs: Parser"}],
+         "estimated_effort_hours": 2.0, "metadata": {"artifact": "module b"}},
+        {"id": "c", "owned_files": ["src/c.rs"],
+         "prerequisites": [{"id": "b", "consumes": "src/b.rs: Checker"}],
+         "estimated_effort_hours": 2.0, "metadata": {"artifact": "module c"}},
+        {"id": "done", "milestone": true, "owned_files": [],
+         "prerequisites": [{"id": "c", "consumes": "module c shipped"}]}
+    ]))
+}
+
 #[test]
 fn unresolved_artifact_edges_yield_no_parallel_cohort() {
     let report = run_with(
-        &branch_chain_plan(),
+        &neutral_chain_plan(),
         vec![
             finding("EDGE_ARTIFACT_UNRESOLVED", &["b", "a"]),
             finding("EDGE_ARTIFACT_UNRESOLVED", &["c", "b"]),

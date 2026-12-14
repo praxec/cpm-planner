@@ -45,7 +45,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`TYPESAFE_JEV_API_KEY`, `TYPESAFE_API_KEY` or `CPM_TYPESAFE_KEY_FILE`; base
   `https://api.typesafe.ai/`, override `CPM_TYPESAFE_ENDPOINT`), never falling back to OpenRouter.
   Selecting the provider is not wired in yet (#149).
-@@LANE_L_ADDED@@
+- Lint rules for the December modelling issues, described with every other code in
+  [docs/lint.md](docs/lint.md): artifact references (`EDGE_ARTIFACT_UNRESOLVED`,
+  `COPIED_PRODUCER_ARTIFACT`, `BRANCH_BASE_EDGE`, `ID_ALLOCATION_EDGE`, `EDGE_NO_ARTIFACT_REF` under
+  strict, with an `edge_ref_coverage` summary) (#155); rooted, bounded claims (`WORK_WITHOUT_FILES`,
+  `OWNED_FILE_UNROOTED`, `OWNED_FILE_TEMPLATE`, `OVERBROAD_CLAIM`) (#156); shared files
+  (`FILE_HANDOVER_EDGE`, `MIXED_CLAIM_MODES`) (#157); manual items (`MERGE_MODELLED_AS_MANUAL`,
+  `MANUAL_OWNED_BY_EXECUTOR`, `DUPLICATE_DECISION`) (#158); fan-in and seams (`FAN_IN_CARAVAN`, also
+  reported by `plan.schedule` as `findings`, `CONTRACT_SEAM_UNPAIRED`, `CONTRACT_SEAM_UNCHECKED`,
+  `SEAM_SIDES_ORDERED`) (#163); `SF_EDGE` (#160); and `CONTRACT_UNREVIEWED` (#164).
+- `plan.lint` takes `strict` (also `CPM_STRICT_LINT=1`; `CPM_STRICT_EDGES=1` for edge references
+  alone) and lints against the project root. Fix-cycle deliverables (`metadata.fix_cycle_of`) are
+  exempt from `WAVE_TOO_SMALL` and `WORK_WAITS_ON_GATE` (#145).
+- Contract blast radius in `plan.lint` and `plan.status` (`contracts`: each contract's reopened
+  deliverables, dead seams and one-sided seams) (#164).
 
 ### Changed
 

@@ -84,8 +84,8 @@ order; leasing offers the next step to the agent that finished the last ([thread
 
 Lint reads only the words you wrote, one line at a time. First vet every edge and claim across all
 active lines ([checklist](../deliverable-cpm/SKILL.md#vet-before-you-lint)). Then
-`plan.lint {"path": ".cpm-planner/plans/<name>/main.json"}`; fix every finding and lint again until
-`clean` is true. Never work around a finding.
+`plan.lint {"path": ".cpm-planner/plans/<name>/main.json"}`; fix every finding until `clean` is true,
+never around it (`strict: true` raises the strict rules; all codes: [docs/lint.md](https://github.com/praxec/cpm-planner/blob/main/docs/lint.md)).
 
 | Code | Fix |
 |---|---|
@@ -104,8 +104,8 @@ active lines ([checklist](../deliverable-cpm/SKILL.md#vet-before-you-lint)). The
 | `GATE_SCOPE_MISSING`, `GATE_CANDIDATE_MISSING` | declare the gate's `evidence_scope`; name its `candidate` |
 | `GATE_CANDIDATE_INVALID` | point `metadata.candidate` at a direct prerequisite, or add that edge |
 | `SCOPE_FOLDED` | split the approval, sign-off, merge, publish or deploy into its own deliverable; `metadata.scope_folded: false` if only mentioned |
-| `THREAD_INVALID` | fix the token, or remove `metadata.thread` |
-| `THREAD_BROKEN` | add the edge if one step consumes the other; else split or re-thread the steps |
+| `THREAD_INVALID`, `THREAD_BROKEN` | fix or remove `metadata.thread`; add the edge if one step consumes the other, else re-thread |
+| `CONTRACT_UNREVIEWED`, `FAN_IN_CARAVAN`, `EDGE_ARTIFACT_UNRESOLVED`, `BRANCH_BASE_EDGE` | add a review prerequisite to a widely consumed contract; fan in as one union; name an artifact the producer owns; drop branch-base edges |
 
 Read `waves`: each wave's `gates`, `deliverables` and `work_per_gate_hour`, each milestone's
 `class` (`wave` or `checkpoint`), and `gate_fraction`. Don't judge heaviness from prose.
