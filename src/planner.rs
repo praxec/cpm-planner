@@ -875,20 +875,49 @@ pub(crate) fn validate_actuals(
     Ok(())
 }
 
-/// Missing (non-Complete) prerequisites of `deliverable_id`.
+/// Prerequisites that keep `deliverable_id` from completing (#160): `fs`
+/// and `ff` ones not `Complete`, `ss` and `sf` ones not started.
 fn incomplete_prerequisites(state: &PlanState, deliverable_id: &str) -> Vec<String> {
+    unmet_prerequisites(state, deliverable_id, true)
+}
+
+/// Prerequisites that keep `deliverable_id` from starting (#160): `fs`
+/// ones not `Complete`, `ss` ones not started.
+fn unstarted_prerequisites(state: &PlanState, deliverable_id: &str) -> Vec<String> {
+    unmet_prerequisites(state, deliverable_id, false)
+}
+
+fn unmet_prerequisites(state: &PlanState, deliverable_id: &str, finishing: bool) -> Vec<String> {
     state
         .graph
         .deliverables
         .iter()
         .find(|d| d.id == deliverable_id)
         .map(|d| {
-            crate::graph::prerequisite_ids(d)
-                .filter(|p| !matches!(state.statuses.get(*p), Some(DeliverableStatus::Complete)))
+            crate::graph::unmet_prerequisites(d, &state.statuses, finishing)
+                .into_iter()
                 .map(str::to_string)
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Promote every `Pending` dependent of `deliverable_id` whose start
+/// prerequisites are now met (#160: an `ss` dependent once it starts, an
+/// `fs` dependent once it completes).
+fn promote_dependents(state: &mut PlanState, deliverable_id: &str) {
+    let ready: Vec<String> = state
+        .graph
+        .deliverables
+        .iter()
+        .filter(|d| crate::graph::prerequisite_ids(d).any(|p| p == deliverable_id))
+        .filter(|d| matches!(state.statuses.get(&d.id), Some(DeliverableStatus::Pending)))
+        .filter(|d| crate::graph::unmet_prerequisites(d, &state.statuses, false).is_empty())
+        .map(|d| d.id.clone())
+        .collect();
+    for id in ready {
+        state.statuses.insert(id, DeliverableStatus::Ready);
+    }
 }
 
 /// Whether a deliverable can receive a fresh lease. A superseded revision is
@@ -898,8 +927,7 @@ fn is_reacquirable(state: &PlanState, d: &Deliverable) -> bool {
     matches!(
         state.statuses.get(&d.id),
         Some(DeliverableStatus::Ready | DeliverableStatus::SupersededRevision)
-    ) && crate::graph::prerequisite_ids(d)
-        .all(|p| matches!(state.statuses.get(p), Some(DeliverableStatus::Complete)))
+    ) && crate::graph::unmet_prerequisites(d, &state.statuses, false).is_empty()
 }
 
 /// Mark a deliverable `Complete`: end any lease at `now` (dropping its file
@@ -925,28 +953,7 @@ fn complete_deliverable(
         .statuses
         .insert(deliverable_id.to_string(), DeliverableStatus::Complete);
 
-    let dependents: Vec<String> = state
-        .graph
-        .deliverables
-        .iter()
-        .filter(|d| crate::graph::prerequisite_ids(d).any(|p| p == deliverable_id))
-        .map(|d| d.id.clone())
-        .collect();
-    for dep_id in dependents {
-        let dep = match state.graph.deliverables.iter().find(|d| d.id == dep_id) {
-            Some(d) => d,
-            None => unreachable!("dependent id {dep_id} present in graph but not findable"),
-        };
-        let all_done = crate::graph::prerequisite_ids(dep)
-            .all(|p| matches!(state.statuses.get(p), Some(DeliverableStatus::Complete)));
-        let currently_pending = matches!(
-            state.statuses.get(&dep_id),
-            Some(DeliverableStatus::Pending)
-        );
-        if all_done && currently_pending {
-            state.statuses.insert(dep_id, DeliverableStatus::Ready);
-        }
-    }
+    promote_dependents(state, deliverable_id);
     !was_complete && all_complete(state)
 }
 
@@ -1742,6 +1749,10 @@ impl Planner for BasicCpmPlanner {
                     lock,
                 });
             }
+            // Started work releases its `ss` dependents (#160).
+            for row in &rows {
+                promote_dependents(state, &row.deliverable.id);
+            }
 
             // Append paths in this cohort that two or more deliverables hold
             // (claims were just recorded, so the set includes cohort members).
@@ -1927,6 +1938,22 @@ impl Planner for BasicCpmPlanner {
             };
             state.report_actuals(deliverable_id, report, now);
 
+            // Completing under a lease: `ff`/`sf` prerequisites gate the
+            // finish even though they never gated the start (#160).
+            if is_complete
+                && state.locks.contains_key(deliverable_id)
+                && !matches!(previous_status, DeliverableStatus::Complete)
+            {
+                let missing = incomplete_prerequisites(state, deliverable_id);
+                if !missing.is_empty() {
+                    return Err(PlannerError::PrerequisitesIncomplete {
+                        plan_id: plan_id.0.clone(),
+                        deliverable_id: deliverable_id.to_string(),
+                        missing,
+                    });
+                }
+            }
+
             // Completing without a lease: every prerequisite must be done,
             // and the bypass is audited.
             if is_complete && !state.locks.contains_key(deliverable_id) {
@@ -1958,7 +1985,7 @@ impl Planner for BasicCpmPlanner {
                     status,
                     DeliverableStatus::Ready | DeliverableStatus::InProgress
                 ) {
-                    let missing = incomplete_prerequisites(state, deliverable_id);
+                    let missing = unstarted_prerequisites(state, deliverable_id);
                     if !missing.is_empty() {
                         return Err(PlannerError::PrerequisitesIncomplete {
                             plan_id: plan_id.0.clone(),
@@ -2023,6 +2050,9 @@ impl Planner for BasicCpmPlanner {
                 state
                     .statuses
                     .insert(deliverable_id.to_string(), status.clone());
+                if status == DeliverableStatus::InProgress {
+                    promote_dependents(state, deliverable_id);
+                }
             }
 
             Ok(baseline_taken)
@@ -2365,9 +2395,8 @@ impl Planner for BasicCpmPlanner {
                         .iter()
                         .find(|d| d.id == deliverable_id)
                         .is_some_and(|d| {
-                            crate::graph::prerequisite_ids(d).all(|p| {
-                                matches!(state.statuses.get(p), Some(DeliverableStatus::Complete))
-                            })
+                            crate::graph::unmet_prerequisites(d, &state.statuses, false)
+                                .is_empty()
                         });
                     let revived = if prereqs_complete {
                         DeliverableStatus::Ready

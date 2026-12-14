@@ -23,7 +23,7 @@ use crate::calendar::{ScheduleCalendar, WorkWindows};
 use crate::estimator::EffortEstimator;
 use crate::plan::{FINISH_ID, PlanGraph, PlannerError};
 use crate::schedule::{compute_cpm, deliverable_to_task};
-use crate::task::{CriticalPathResult, Task};
+use crate::task::{CriticalPathResult, DependencyLink, Task};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use rand_distr::{Distribution, Pert};
@@ -373,12 +373,15 @@ impl Moments {
 /// predecessor / successor lists, with reusable per-iteration buffers.
 struct Kernel {
     order: Vec<usize>,
-    preds: Vec<Vec<(usize, f32)>>,
-    succs: Vec<Vec<(usize, f32)>>,
+    /// (predecessor index, link); every link of a dependency, so a pair
+    /// with `ss` and `ff` edges is listed twice.
+    preds: Vec<Vec<(usize, DependencyLink)>>,
+    succs: Vec<Vec<(usize, DependencyLink)>>,
     len: Vec<f32>,
     es: Vec<f32>,
     ef: Vec<f32>,
     ls: Vec<f32>,
+    lf: Vec<f32>,
     float: Vec<f32>,
     /// Resource clock: per-task windows and `f64` pass buffers. `None` is
     /// the calendar-free kernel.
@@ -392,6 +395,7 @@ struct CalendarPass {
     es: Vec<f64>,
     ef: Vec<f64>,
     ls: Vec<f64>,
+    lf: Vec<f64>,
 }
 
 impl Kernel {
@@ -403,6 +407,7 @@ impl Kernel {
             es: vec![0.0; n],
             ef: vec![0.0; n],
             ls: vec![0.0; n],
+            lf: vec![0.0; n],
         });
     }
 
@@ -416,12 +421,24 @@ impl Kernel {
             .expect("INVARIANT: run_on_calendar runs with windows set");
         let mut makespan = 0.0_f64;
         for &i in &self.order {
-            let mut ready = 0.0_f64;
-            for &(p, lag) in &self.preds[i] {
-                ready = ready.max(pass.ef[p] + f64::from(lag));
-            }
             let len = f64::from(self.len[i]);
             let w = &pass.windows[i];
+            // Start links bound the start; finish links bound the finish,
+            // turned into a start by `retreat` through the windows.
+            let mut ready = 0.0_f64;
+            for &(p, link) in &self.preds[i] {
+                let anchor = if link.relation.from_start() {
+                    pass.es[p]
+                } else {
+                    pass.ef[p]
+                };
+                let bound = anchor + f64::from(link.lag_hours);
+                ready = ready.max(if link.relation.to_finish() {
+                    w.retreat(bound, len)
+                } else {
+                    bound
+                });
+            }
             let (es, ef) = if len > 0.0 {
                 let s = w.open_at(ready);
                 (s, w.advance(s, len))
@@ -434,15 +451,28 @@ impl Kernel {
         }
         for &i in self.order.iter().rev() {
             let mut lf = makespan;
-            let mut first = true;
-            for &(s, lag) in &self.succs[i] {
-                let v = pass.ls[s] - f64::from(lag);
-                if first || v < lf {
-                    lf = v;
-                    first = false;
+            let mut ls_cap = f64::MAX;
+            for &(s, link) in &self.succs[i] {
+                let anchor = if link.relation.to_finish() {
+                    pass.lf[s]
+                } else {
+                    pass.ls[s]
+                };
+                let bound = anchor - f64::from(link.lag_hours);
+                if link.relation.from_start() {
+                    ls_cap = ls_cap.min(bound);
+                } else {
+                    lf = lf.min(bound);
                 }
             }
-            pass.ls[i] = pass.windows[i].retreat(lf, f64::from(self.len[i]));
+            let len = f64::from(self.len[i]);
+            let w = &pass.windows[i];
+            let ls = w.retreat(lf, len);
+            (pass.ls[i], pass.lf[i]) = if ls_cap < ls {
+                (ls_cap, lf.min(w.advance(ls_cap, len)))
+            } else {
+                (ls, lf)
+            };
             self.float[i] = (pass.ls[i] - pass.es[i]) as f32;
             self.ef[i] = pass.ef[i] as f32;
         }
@@ -457,8 +487,8 @@ impl Kernel {
             .enumerate()
             .map(|(i, t)| (t.id.as_str(), i))
             .collect();
-        let mut preds: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
-        let mut succs: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
+        let mut preds: Vec<Vec<(usize, DependencyLink)>> = vec![Vec::new(); n];
+        let mut succs: Vec<Vec<(usize, DependencyLink)>> = vec![Vec::new(); n];
         for (i, t) in tasks.iter().enumerate() {
             let mut seen: Vec<usize> = Vec::new();
             for dep in &t.dependencies {
@@ -471,9 +501,10 @@ impl Kernel {
                     continue;
                 }
                 seen.push(p);
-                let lag = t.lag_by_dependency.get(dep).copied().unwrap_or(0.0);
-                preds[i].push((p, lag));
-                succs[p].push((i, lag));
+                for link in t.links(dep) {
+                    preds[i].push((p, link));
+                    succs[p].push((i, link));
+                }
             }
         }
         let mut indeg: Vec<usize> = preds.iter().map(Vec::len).collect();
@@ -502,6 +533,7 @@ impl Kernel {
             es: vec![0.0; n],
             ef: vec![0.0; n],
             ls: vec![0.0; n],
+            lf: vec![0.0; n],
             float: vec![0.0; n],
             calendar: None,
         })
@@ -516,8 +548,8 @@ impl Kernel {
         let mut makespan = 0.0_f32;
         for &i in &self.order {
             let mut es = 0.0_f32;
-            for &(p, lag) in &self.preds[i] {
-                es = es.max(self.ef[p] + lag);
+            for &(p, link) in &self.preds[i] {
+                es = es.max(link.earliest_start(self.es[p], self.ef[p], self.len[i]));
             }
             self.es[i] = es;
             self.ef[i] = es + self.len[i];
@@ -525,15 +557,26 @@ impl Kernel {
         }
         for &i in self.order.iter().rev() {
             let mut lf = makespan;
-            let mut first = true;
-            for &(s, lag) in &self.succs[i] {
-                let v = self.ls[s] - lag;
-                if first || v < lf {
-                    lf = v;
-                    first = false;
+            let mut ls_cap = f32::MAX;
+            for &(s, link) in &self.succs[i] {
+                let anchor = if link.relation.to_finish() {
+                    self.lf[s]
+                } else {
+                    self.ls[s]
+                };
+                let bound = anchor - link.lag_hours;
+                if link.relation.from_start() {
+                    ls_cap = ls_cap.min(bound);
+                } else {
+                    lf = lf.min(bound);
                 }
             }
-            self.ls[i] = lf - self.len[i];
+            let len = self.len[i];
+            (self.ls[i], self.lf[i]) = if ls_cap < lf - len {
+                (ls_cap, ls_cap + len)
+            } else {
+                (lf - len, lf)
+            };
             self.float[i] = self.ls[i] - self.es[i];
         }
         makespan

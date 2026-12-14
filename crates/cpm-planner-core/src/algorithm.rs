@@ -9,7 +9,7 @@
 //! 5. Batch identification: Group tasks by earliest start time
 //! 6. Bottleneck analysis: Identify tasks that block the most work
 
-use crate::task::{Bottleneck, CriticalPathResult, Task, TaskBatch};
+use crate::task::{Bottleneck, CriticalPathResult, DependencyLink, Task, TaskBatch};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Version of the CPM kernel's output semantics. Bump whenever a change
@@ -23,6 +23,31 @@ use std::collections::{HashMap, HashSet, VecDeque};
 pub const CPM_VERSION: i64 = 3;
 
 const TIGHT_EPS: f32 = 1e-3;
+
+/// Every task's successor links: `(successor index, link)` for each
+/// precedence link a successor declares to it, each distinct dependency id
+/// once per successor. Unknown dependency ids are skipped.
+#[doc(hidden)]
+pub fn successor_links(tasks: &[Task]) -> Vec<Vec<(usize, DependencyLink)>> {
+    let index: HashMap<&str, usize> = tasks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.id.as_str(), i))
+        .collect();
+    let mut out: Vec<Vec<(usize, DependencyLink)>> = vec![Vec::new(); tasks.len()];
+    for (j, task) in tasks.iter().enumerate() {
+        let mut seen: HashSet<&str> = HashSet::new();
+        for dep in &task.dependencies {
+            if !seen.insert(dep.as_str()) {
+                continue;
+            }
+            if let Some(&p) = index.get(dep.as_str()) {
+                out[p].extend(task.links(dep).map(|l| (j, l)));
+            }
+        }
+    }
+    out
+}
 
 /// CPM Algorithm calculator
 pub struct CpmAlgorithm;
@@ -56,9 +81,6 @@ impl CpmAlgorithm {
             };
         }
 
-        // Build dependency graphs
-        let (successors, _predecessors) = Self::build_dependency_graphs(tasks);
-
         // Forward pass: calculate ES/EF. This is the authoritative cycle
         // detector: an id here is a task whose dependencies could not be
         // topologically ordered.
@@ -76,7 +98,7 @@ impl CpmAlgorithm {
         // scheduled by the forward pass. We only fold the backward findings
         // in as a defence-in-depth net for the "forward saw nothing wrong but
         // a task still never relaxed" case, which should not occur.
-        let backward_unscheduled = Self::backward_pass(tasks, &successors, &order);
+        let backward_unscheduled = Self::backward_pass(tasks, &order);
         if unscheduled.is_empty() {
             unscheduled = backward_unscheduled;
         }
@@ -96,42 +118,11 @@ impl CpmAlgorithm {
         Self::build_result(tasks, batches, bottlenecks, unscheduled)
     }
 
-    /// Build forward (successors) and reverse (predecessors) dependency graphs
-    fn build_dependency_graphs(
-        tasks: &[Task],
-    ) -> (HashMap<String, Vec<String>>, HashMap<String, Vec<String>>) {
-        let mut successors: HashMap<String, Vec<String>> = HashMap::new();
-        let mut predecessors: HashMap<String, Vec<String>> = HashMap::new();
-
-        // Initialize empty lists for all tasks
-        for task in tasks {
-            successors.entry(task.id.clone()).or_default();
-            predecessors.entry(task.id.clone()).or_default();
-        }
-
-        // Build the graphs from dependencies
-        for task in tasks {
-            for dep in &task.dependencies {
-                // task depends on dep, so:
-                // dep -> task (dep is predecessor of task)
-                // task is successor of dep
-                successors
-                    .entry(dep.clone())
-                    .or_default()
-                    .push(task.id.clone());
-                predecessors
-                    .entry(task.id.clone())
-                    .or_default()
-                    .push(dep.clone());
-            }
-        }
-
-        (successors, predecessors)
-    }
-
     /// Forward pass: Calculate earliest start (ES) and earliest finish (EF)
     ///
-    /// ES = max(EF of each predecessor + edge lag), or 0 if no predecessors
+    /// ES = max(0, the earliest start each predecessor link allows): for
+    /// `fs` EF + lag, `ss` ES + lag, `ff` EF + lag - length, `sf` ES + lag -
+    /// length ([`DependencyLink::earliest_start`]); 0 without predecessors.
     /// EF = ES + scheduled length (`duration_hours` when set, else effort)
     ///
     /// Returns the ids of any tasks that could not be scheduled because
@@ -182,17 +173,17 @@ impl CpmAlgorithm {
         let mut order: Vec<usize> = Vec::with_capacity(task_count);
         while let Some(current) = queue.pop_front() {
             order.push(current);
+            let current_es = tasks[current].earliest_start;
             let current_ef = tasks[current].earliest_finish;
             for &i in &dependents[current] {
                 let task = &mut tasks[i];
-                // Update ES if this predecessor (plus edge lag) is later.
-                let lag = task
-                    .lag_by_dependency
-                    .get(&ids[current])
-                    .copied()
-                    .unwrap_or(0.0);
-                if current_ef + lag > task.earliest_start {
-                    task.earliest_start = current_ef + lag;
+                // Update ES if a link to this predecessor allows no earlier.
+                let bound = task
+                    .links(&ids[current])
+                    .map(|l| l.earliest_start(current_es, current_ef, task.effort_hours))
+                    .fold(f32::NEG_INFINITY, f32::max);
+                if bound > task.earliest_start {
+                    task.earliest_start = bound;
                     task.earliest_finish = task.earliest_start + task.effort_hours;
                 }
                 in_degree[i] -= 1;
@@ -229,9 +220,11 @@ impl CpmAlgorithm {
 
     /// Backward pass: Calculate latest start (LS) and latest finish (LF)
     ///
-    /// LF = min(LS of each successor - edge lag), or `project_end` if no
-    /// successors
-    /// LS = LF - scheduled length
+    /// Each successor link bounds the task: `fs` LF <= LS(succ) - lag, `ff`
+    /// LF <= LF(succ) - lag, `ss` LS <= LS(succ) - lag, `sf` LS <= LF(succ) -
+    /// lag. LF is also at most `project_end`; LS = min(LF - length, the start
+    /// bounds) and LF = LS + length when a start bound is the tighter one.
+    /// A task without successors gets LF = `project_end`.
     ///
     /// Returns the ids of any tasks whose `latest_finish` never relaxed off
     /// the `f32::MAX` sentinel. In a well-formed graph this is empty; a
@@ -241,34 +234,24 @@ impl CpmAlgorithm {
     /// Tasks are relaxed in reverse `order` (the forward pass's topological
     /// order), then any task it never scheduled, so an acyclic graph settles
     /// in one sweep plus a confirming one.
-    fn backward_pass(
-        tasks: &mut [Task],
-        successors: &HashMap<String, Vec<String>>,
-        order: &[usize],
-    ) -> Vec<String> {
+    fn backward_pass(tasks: &mut [Task], order: &[usize]) -> Vec<String> {
         // Find project duration (max EF)
         let project_duration = tasks
             .iter()
             .map(|t| t.earliest_finish)
             .fold(0.0_f32, f32::max);
 
-        // Create a map for quick lookup
-        let task_map: HashMap<String, usize> = tasks
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (t.id.clone(), i))
-            .collect();
+        let succ_links = successor_links(tasks);
 
         // Initialize LF/LS for ending tasks (no successors)
-        for task in tasks.iter_mut() {
-            let has_successors = successors.get(&task.id).is_some_and(|s| !s.is_empty());
-            if has_successors {
+        for (task, succs) in tasks.iter_mut().zip(&succ_links) {
+            if succs.is_empty() {
+                task.latest_finish = project_duration;
+                task.latest_start = project_duration - task.effort_hours;
+            } else {
                 // Initialize to max values for later minimization
                 task.latest_finish = f32::MAX;
                 task.latest_start = f32::MAX;
-            } else {
-                task.latest_finish = project_duration;
-                task.latest_start = project_duration - task.effort_hours;
             }
         }
 
@@ -291,37 +274,43 @@ impl CpmAlgorithm {
             iterations += 1;
 
             for &i in &visit {
-                let task_id = tasks[i].id.clone();
-                let task_effort = tasks[i].effort_hours;
-
-                // Find minimum LS of all successors
-                if let Some(succ_ids) = successors.get(&task_id)
-                    && !succ_ids.is_empty()
-                {
-                    let min_succ_ls = succ_ids
-                        .iter()
-                        .filter_map(|sid| {
-                            task_map.get(sid).map(|&idx| {
-                                let lag = tasks[idx]
-                                    .lag_by_dependency
-                                    .get(&task_id)
-                                    .copied()
-                                    .unwrap_or(0.0);
-                                if tasks[idx].latest_start < f32::MAX {
-                                    tasks[idx].latest_start - lag
-                                } else {
-                                    f32::MAX
-                                }
-                            })
-                        })
-                        .filter(|&ls| ls < f32::MAX)
-                        .fold(f32::MAX, f32::min);
-
-                    if min_succ_ls < f32::MAX && min_succ_ls < tasks[i].latest_finish {
-                        tasks[i].latest_finish = min_succ_ls;
-                        tasks[i].latest_start = min_succ_ls - task_effort;
-                        changed = true;
+                if succ_links[i].is_empty() {
+                    continue;
+                }
+                let mut lf = project_duration;
+                let mut ls_cap = f32::MAX;
+                let mut relaxed = false;
+                for &(j, link) in &succ_links[i] {
+                    let succ = &tasks[j];
+                    if succ.latest_start >= f32::MAX {
+                        continue;
                     }
+                    relaxed = true;
+                    let anchor = if link.relation.to_finish() {
+                        succ.latest_finish
+                    } else {
+                        succ.latest_start
+                    };
+                    let bound = anchor - link.lag_hours;
+                    if link.relation.from_start() {
+                        ls_cap = ls_cap.min(bound);
+                    } else {
+                        lf = lf.min(bound);
+                    }
+                }
+                if !relaxed {
+                    continue;
+                }
+                let effort = tasks[i].effort_hours;
+                let (ls, lf) = if ls_cap < lf - effort {
+                    (ls_cap, ls_cap + effort)
+                } else {
+                    (lf - effort, lf)
+                };
+                if lf < tasks[i].latest_finish || ls < tasks[i].latest_start {
+                    tasks[i].latest_finish = lf;
+                    tasks[i].latest_start = ls;
+                    changed = true;
                 }
             }
         }
@@ -498,7 +487,8 @@ impl CpmAlgorithm {
             .map_or_else(Vec::new, |end| Self::trace_back(tasks, end))
     }
 
-    /// Walk backwards from `sink` along tight edges (EF + lag == ES),
+    /// Walk backwards from `sink` along tight links (the earliest start a
+    /// link allows equals the task's ES; `EF + lag == ES` for `fs`),
     /// smallest id on ties. Lengths are scheduled lengths, not effort.
     fn trace_back(tasks: &[Task], sink: &Task) -> Vec<String> {
         let by_id: HashMap<&str, &Task> = tasks.iter().map(|t| (t.id.as_str(), t)).collect();
@@ -511,8 +501,11 @@ impl CpmAlgorithm {
                 .iter()
                 .filter_map(|d| by_id.get(d.as_str()).copied())
                 .filter(|p| {
-                    let lag = current.lag_by_dependency.get(&p.id).copied().unwrap_or(0.0);
-                    (p.earliest_finish + lag - current.earliest_start).abs() < TIGHT_EPS
+                    current.links(&p.id).any(|l| {
+                        let bound =
+                            l.earliest_start(p.earliest_start, p.earliest_finish, current.effort_hours);
+                        (bound - current.earliest_start).abs() < TIGHT_EPS
+                    })
                 })
                 .filter(|p| !seen.contains(p.id.as_str()))
                 .min_by(|a, b| a.id.cmp(&b.id));

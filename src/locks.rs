@@ -204,16 +204,15 @@ pub(crate) fn hours_between(start: DateTime<Utc>, end: DateTime<Utc>) -> f32 {
     (micros.max(0) as f64 / 3_600_000_000.0) as f32
 }
 
-/// The single re-derivation rule: `Ready` if every prerequisite of `d` is
-/// `Complete` in `statuses`, else `Pending`. Used by the in-memory reaper, the
-/// startup reaper in the store, and plan revision.
+/// The single re-derivation rule: `Ready` if every start prerequisite of
+/// `d` is met in `statuses` (`fs` Complete, `ss` started; #160), else
+/// `Pending`. Used by the in-memory reaper, the startup reaper in the store,
+/// and plan revision.
 pub(crate) fn rederive_status(
     d: &crate::plan::Deliverable,
     statuses: &HashMap<String, DeliverableStatus>,
 ) -> DeliverableStatus {
-    if crate::graph::prerequisite_ids(d)
-        .all(|p| statuses.get(p) == Some(&DeliverableStatus::Complete))
-    {
+    if crate::graph::unmet_prerequisites(d, statuses, false).is_empty() {
         DeliverableStatus::Ready
     } else {
         DeliverableStatus::Pending

@@ -8,6 +8,41 @@ pub fn prerequisite_ids(d: &Deliverable) -> impl Iterator<Item = &str> {
     d.prerequisites.iter().map(|p| p.id())
 }
 
+/// Prerequisites of `d` that still hold it back (#160), distinct, in
+/// declaration order. To start (`finishing == false`): an `fs` prerequisite
+/// must be `Complete` and an `ss` one started (`InProgress` or `Complete`);
+/// `ff` and `sf` never gate starting. To complete (`finishing == true`)
+/// additionally an `ff` prerequisite must be `Complete` and an `sf` one
+/// started. Lag never gates execution: it is a scheduling quantity only.
+#[doc(hidden)]
+pub fn unmet_prerequisites<'a>(
+    d: &'a Deliverable,
+    statuses: &std::collections::HashMap<String, crate::plan::DeliverableStatus>,
+    finishing: bool,
+) -> Vec<&'a str> {
+    use crate::plan::DeliverableStatus;
+    let mut out: Vec<&str> = Vec::new();
+    for p in &d.prerequisites {
+        let relation = p.relation();
+        if relation.to_finish() && !finishing {
+            continue;
+        }
+        let status = statuses.get(p.id());
+        let met = if relation.from_start() {
+            matches!(
+                status,
+                Some(DeliverableStatus::InProgress | DeliverableStatus::Complete)
+            )
+        } else {
+            matches!(status, Some(DeliverableStatus::Complete))
+        };
+        if !met && !out.contains(&p.id()) {
+            out.push(p.id());
+        }
+    }
+    out
+}
+
 /// Transitive successors of every deliverable: `reach[x]` holds each id that
 /// must wait (directly or through a chain) for `x`. Computed once per
 /// validation; assumes nothing about acyclicity (a cycle is rejected later,

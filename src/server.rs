@@ -418,6 +418,10 @@ struct ScheduleToolArgs {
     /// Plan start for a calendar placement; defaults to the planner clock.
     #[serde(default)]
     start: Option<DateTime<Utc>>,
+    /// Threshold of the `near_critical` list (#161); default 10% of the
+    /// CPM makespan.
+    #[serde(default)]
+    near_critical_hours: Option<f32>,
 }
 
 /// `plan.simulate`: the graph/plan selector plus optional leveling and
@@ -1296,7 +1300,11 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                  calendar or a per-resource map with a default entry) and start \
                  place the schedule on working windows: wall-clock hours from start, \
                  start_at/finish_at per row, calendar_wait_hours, cpm_makespan and \
-                 driving-chain links waited_on \"calendar\".",
+                 driving-chain links waited_on \"calendar\". Rows report free_float \
+                 (levelled slack before a successor's bound); near_critical lists \
+                 [{id, total_float}] with 0 < CPM total float <= near_critical_hours \
+                 (default 10% of the CPM makespan). Edges may be fs (default), ss, ff \
+                 or sf with lag_hours (negative = lead).",
             ),
             schema_object(json!({
                 "type": "object",
@@ -1315,7 +1323,8 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                         "description": "Project buffer as a percentage of the driving chain (default 25)."
                     },
                     "calendar": schedule_calendar_schema(),
-                    "start": schedule_start_schema()
+                    "start": schedule_start_schema(),
+                    "near_critical_hours": near_critical_hours_schema()
                 },
                 "required": ["capacities"],
                 "additionalProperties": false
@@ -2349,7 +2358,10 @@ impl PlanServer {
             .status(&plan_id)
             .await
             .map_err(planner_error_to_mcp)?;
-        to_value(&status)
+        let near = crate::schedule::near_critical(&status.schedule, None);
+        let mut out = to_value(&status)?;
+        out["near_critical"] = to_value(&near)?;
+        Ok(out)
     }
 
     async fn handle_get(&self, args: Value) -> Result<Value, McpError> {
@@ -2446,15 +2458,21 @@ impl PlanServer {
             project_buffer_pct: parsed.project_buffer_pct,
         };
         check_schedule_params(&request)?;
+        let near_hours = check_near_critical_hours(parsed.near_critical_hours)?;
         let calendar = self.schedule_calendar(parsed.calendar, parsed.start)?;
         let graph = self
             .resolve_graph(parsed.graph, parsed.plan_id, None)
             .await?;
-        let schedule = run_blocking(move || {
-            resource_schedule_on_calendar(&graph, &request, calendar.as_ref())
+        let (schedule, near) = run_blocking(move || {
+            let schedule = resource_schedule_on_calendar(&graph, &request, calendar.as_ref())?;
+            let cpm = crate::schedule::compute_cpm(&graph)?;
+            let rows = crate::schedule::schedule_rows(&graph, &cpm);
+            Ok((schedule, crate::schedule::near_critical(&rows, near_hours)))
         })
         .await?;
-        to_value(&schedule)
+        let mut out = to_value(&schedule)?;
+        out["near_critical"] = to_value(&near)?;
+        Ok(out)
     }
 
     async fn handle_simulate(&self, args: Value) -> Result<Value, McpError> {
@@ -3050,6 +3068,27 @@ fn check_schedule_params(request: &ScheduleRequest) -> Result<(), McpError> {
         .map_err(|reason| McpError::invalid_params(reason, None))
 }
 
+/// `plan.schedule`'s `near_critical_hours` must be finite and `>= 0`
+/// (`invalid_params`).
+fn check_near_critical_hours(hours: Option<f32>) -> Result<Option<f32>, McpError> {
+    match hours {
+        Some(h) if !h.is_finite() || h < 0.0 => Err(McpError::invalid_params(
+            format!("near_critical_hours must be finite and >= 0; got {h}"),
+            None,
+        )),
+        other => Ok(other),
+    }
+}
+
+/// `near_critical_hours` of `plan.schedule` (#161).
+fn near_critical_hours_schema() -> Value {
+    json!({
+        "type": "number",
+        "minimum": 0,
+        "description": "Near-critical threshold in hours: near_critical lists deliverables with 0 < CPM total float <= this (default 10% of the CPM makespan)."
+    })
+}
+
 /// `plan.compare` rejects any weight that is not finite and `>= 0`.
 fn check_compare_weights(weights: &CompareWeights) -> Result<(), McpError> {
     let criteria = [
@@ -3252,7 +3291,7 @@ Tools (twenty-eight total, all in the `plan` namespace):
   plan.heartbeat       — refresh a held lock's TTL
   plan.mark_status     — set a deliverable's status (Complete/Failed releases the lock); lockless Complete/Ready/InProgress requires complete prerequisites (PREREQUISITES_INCOMPLETE) and is audited; a lockless InProgress persists across restarts and is not leasable until handed back with a lockless Ready (plan.force_release does not affect it)
                         optional earned-value progress: earned_pct (integer 0..100, only with in_progress; accepted and ignored with complete), actual_effort_hours (total so far, finite 0..1000000; replaces leased hours as actual cost), evidence (a note of <= 2048 chars, or an evidence record {schema_version: 1, scope, summary, ref?, party?, identity?}; appended to the deliverable's list, at most 100 entries); violations are INVALID_ACTUALS, a malformed record is INVALID_EVIDENCE, a record whose scope may not close the deliverable is EVIDENCE_SCOPE_MISMATCH, closing a deliverable with a declared metadata.evidence_scope without a matching record is EVIDENCE_REQUIRED, and a gate record that does not match its metadata.candidate's identity is EVIDENCE_STALE. plan.select copies the actuals of every deliverable whose Complete status it carries (leased hours add up; the carried deliverable's reported earned_pct and hours win; the newest 100 evidence entries are kept). Every lease that ends (complete, failed, force_release, expiry, accept override, forced revise/select/archive) adds its hours (up to expiry for a lapsed lease) to the deliverable's leased hours; a mark to in_progress or complete is execution-starting: in auto mode it takes the plan's first baseline (reported as baseline_taken) if none exists, in refuse mode it is BASELINE_REQUIRED
-  plan.status          — read-only snapshot ([id, status, attempt_count, failure_count, lapse_count] rows, critical_path (one real chain, always __start__ to __finish__), critical_ids, per-deliverable schedule (es/ef/ls/lf/float, hours; synthetic __start__/__finish__ endpoint rows have synthetic=true and critical=true; critical_ids lists only real deliverables), the ready set in float-ascending order (smallest float first, then smallest latest start, then id; acquire_cohort still leases by longest remaining tail), plan_complete, milestones (one row per `milestone: true` deliverable, or metadata.milestone == true: id, critical_path from __start__ to it, hours = its earliest finish, complete), held locks, baseline (the latest {baseline_number, as_of, schedule}, or null before the first), threads (one row per metadata.thread: holder, affine_caller, next_ready, completed, total; omitted for a plan without threads); for a named variant also name, variant, selected, archived and active_plan (the project's single active line's name when the variant is archived; archived and active_plan are null for an unnamed plan), and definition_drift). __start__ and __finish__ are reserved deliverable ids (INVALID_GRAPH)
+  plan.status          — read-only snapshot ([id, status, attempt_count, failure_count, lapse_count] rows, critical_path (one real chain, always __start__ to __finish__), critical_ids, per-deliverable schedule (es/ef/ls/lf/float, free_float/independent_float/interfering_float, hours; synthetic __start__/__finish__ endpoint rows have synthetic=true and critical=true; critical_ids lists only real deliverables), near_critical ([{id, total_float}] with 0 < total float <= 10% of the CPM makespan), the ready set in float-ascending order (smallest float first, then smallest latest start, then id; acquire_cohort still leases by longest remaining tail), plan_complete, milestones (one row per `milestone: true` deliverable, or metadata.milestone == true: id, critical_path from __start__ to it, hours = its earliest finish, complete), held locks, baseline (the latest {baseline_number, as_of, schedule}, or null before the first), threads (one row per metadata.thread: holder, affine_caller, next_ready, completed, total; omitted for a plan without threads); for a named variant also name, variant, selected, archived and active_plan (the project's single active line's name when the variant is archived; archived and active_plan are null for an unnamed plan), and definition_drift). __start__ and __finish__ are reserved deliverable ids (INVALID_GRAPH)
                         definition_drift: null when unknown (no root for the variant's project, no tracked file, file missing/unreadable/over 8 MiB); false when the file matches the last synced/exported bytes or its graph equals the head graph (re-formatting is not drift); true when the file's graph differs from the head or does not parse — so after an inline revise it is true until plan.export or plan.sync {path}
   plan.get             — return the submitted PlanGraph (deliverables, estimates, files, metadata) for a plan_id, plan or active selector
   plan.force_release   — operator escape hatch; emits audit event with `reason`; optional reset_counters:true also clears lapse/failure counters and revives a circuit-broken deliverable

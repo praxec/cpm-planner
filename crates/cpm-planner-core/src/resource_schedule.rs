@@ -10,7 +10,7 @@
 use crate::calendar::{CalendarMap, CalendarSpec, ScheduleCalendar, WorkWindows, instant_after};
 use crate::estimator::EffortEstimator;
 use crate::plan::{Deliverable, FINISH_ID, PlanGraph, PlannerError};
-use crate::task::CriticalPathResult;
+use crate::task::{CriticalPathResult, DependencyLink};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -93,6 +93,11 @@ pub struct ScheduledRow {
     /// `start`; calendar schedules only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calendar_wait_hours: Option<f32>,
+    /// Hours this deliverable can slip in the levelled placement before it
+    /// reaches the earliest bound of a successor link or the levelled
+    /// makespan (#161); resource contention is not re-checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_float: Option<f32>,
 }
 
 /// Busy time of one resource.
@@ -179,8 +184,9 @@ struct Node {
     len: f32,
     resource: String,
     resources: BTreeMap<String, u32>,
-    /// (predecessor index, lag); a repeated id keeps its largest lag.
-    preds: Vec<(usize, f32)>,
+    /// (predecessor index, link), sorted by index; a repeated (id,
+    /// relationship) keeps its largest lag.
+    preds: Vec<(usize, DependencyLink)>,
 }
 
 /// Schedule hours: `f32` on the calendar-free path (its arithmetic is
@@ -255,6 +261,74 @@ struct Placed<H> {
 
 /// `place(i, unconstrained)`: start and finish of deliverable `i`.
 type Place<'a, H> = &'a dyn Fn(usize, H) -> (H, H);
+
+/// `back(i, finish)`: the latest start of deliverable `i` that finishes by
+/// `finish` (calendar `retreat`; `finish - len` without a calendar).
+type Back<'a, H> = &'a dyn Fn(usize, H) -> H;
+
+/// The start of deliverable `i` one predecessor link allows, given the
+/// predecessor's placed `start` and `finish`: a start link (`fs`, `ss`)
+/// bounds the start directly, a finish link (`ff`, `sf`) bounds the finish
+/// and goes through `back`.
+fn link_bound<H: Hour>(link: DependencyLink, i: usize, start: H, finish: H, back: Back<'_, H>) -> H {
+    let anchor = if link.relation.from_start() {
+        start
+    } else {
+        finish
+    };
+    let bound = anchor + H::from_f32(link.lag_hours);
+    if link.relation.to_finish() {
+        back(i, bound)
+    } else {
+        bound
+    }
+}
+
+/// When every predecessor of `i` allows it to start: the latest link
+/// bound, at least 0.
+fn ready_at<H: Hour>(node: &Node, i: usize, start: &[H], finish: &[H], back: Back<'_, H>) -> H {
+    node.preds
+        .iter()
+        .map(|&(p, link)| link_bound(link, i, start[p], finish[p], back))
+        .fold(H::ZERO, H::max)
+}
+
+/// Distinct predecessor indices of `node`, ascending.
+fn pred_ids(node: &Node) -> impl Iterator<Item = usize> + '_ {
+    node.preds
+        .iter()
+        .enumerate()
+        .filter(|&(k, &(p, _))| k == 0 || node.preds[k - 1].0 != p)
+        .map(|(_, &(p, _))| p)
+}
+
+/// Levelled free float of every deliverable (#161): the smallest slack of
+/// a successor link in the placement (successor's constrained end minus lag
+/// minus this deliverable's constraining end), and `makespan - finish`;
+/// never below 0.
+fn levelled_free_float<H: Hour>(nodes: &[Node], placed: &Placed<H>, makespan: H) -> Vec<f32> {
+    let (start, finish) = (&placed.start, &placed.finish);
+    let mut free: Vec<H> = finish.iter().map(|&f| makespan - f).collect();
+    for (j, n) in nodes.iter().enumerate() {
+        for &(i, link) in &n.preds {
+            let succ_end = if link.relation.to_finish() {
+                finish[j]
+            } else {
+                start[j]
+            };
+            let own = if link.relation.from_start() {
+                start[i]
+            } else {
+                finish[i]
+            };
+            let slack = succ_end - H::from_f32(link.lag_hours) - own;
+            if slack < free[i] {
+                free[i] = slack;
+            }
+        }
+    }
+    free.into_iter().map(|h| h.max(H::ZERO).to_f32()).collect()
+}
 
 /// One driving-chain step: (index, wait kind, saturated pool, calendar wait).
 type ChainStep<H> = (usize, WaitKind, Option<String>, Option<H>);
@@ -399,11 +473,25 @@ pub fn calendar_schedule(
     let tail = tails(&nodes, &order);
     let ids: Vec<&str> = graph.deliverables.iter().map(|d| d.id.as_str()).collect();
     let place = |i: usize, u: f64| clock.place(i, u, f64::from(nodes[i].len));
+    let back = |i: usize, f: f64| clock.windows[i].retreat(f, f64::from(nodes[i].len));
 
-    let cpm = forward(&nodes, &order, &place);
+    let cpm = forward(&nodes, &order, &place, &back);
     let cpm_makespan = cpm.finish.iter().copied().fold(0.0_f64, f64::max);
-    let placed = level(&nodes, &ids, &tail, &req.capacities, &place)?;
+    let placed = level(&nodes, &ids, &tail, &req.capacities, &place, &back)?;
     let makespan = placed.finish.iter().copied().fold(0.0_f64, f64::max);
+    // Closed windows inside a placed span (#152): wall-clock span minus
+    // working length.
+    let pauses: Vec<f64> = (0..nodes.len())
+        .map(|i| {
+            let pause = placed.finish[i] - placed.start[i] - f64::from(nodes[i].len);
+            if nodes[i].len > 0.0 && pause > <f64 as Hour>::EPS {
+                pause
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let free = levelled_free_float(&nodes, &placed, makespan);
 
     let rows = (0..nodes.len())
         .map(|i| ScheduledRow {
@@ -415,11 +503,14 @@ pub fn calendar_schedule(
             start_at: Some(clock.instant(placed.start[i])),
             finish_at: Some(clock.instant(placed.finish[i])),
             calendars: Some(clock.keys[i].clone()),
-            calendar_wait_hours: Some((placed.start[i] - placed.unconstrained[i]) as f32),
+            calendar_wait_hours: Some(
+                (placed.start[i] - placed.unconstrained[i] + pauses[i]) as f32,
+            ),
+            free_float: Some(free[i]),
         })
         .collect();
 
-    let chain = driving_chain(&nodes, &ids, &placed, &req.capacities);
+    let chain = driving_chain(&nodes, &ids, &placed, &req.capacities, &back, Some(&pauses));
     let chain_set: BTreeSet<usize> = chain.iter().map(|step| step.0).collect();
     let pct = req.project_buffer_pct / 100.0;
     let project_buffer_hours = pct * chain.iter().map(|step| nodes[step.0].len).sum::<f32>();
@@ -462,10 +553,12 @@ pub fn resource_schedule_with_cpm(
     let tail = tails(&nodes, &order);
     let ids: Vec<&str> = graph.deliverables.iter().map(|d| d.id.as_str()).collect();
     let place = |i: usize, u: f32| (u, u + nodes[i].len);
-    let placed = level(&nodes, &ids, &tail, &req.capacities, &place)?;
+    let back = |i: usize, f: f32| f - nodes[i].len;
+    let placed = level(&nodes, &ids, &tail, &req.capacities, &place, &back)?;
     let (start, finish) = (&placed.start, &placed.finish);
 
     let makespan = finish.iter().copied().fold(0.0_f32, f32::max);
+    let free = levelled_free_float(&nodes, &placed, makespan);
     let rows = (0..nodes.len())
         .map(|i| ScheduledRow {
             id: ids[i].to_string(),
@@ -477,10 +570,11 @@ pub fn resource_schedule_with_cpm(
             finish_at: None,
             calendars: None,
             calendar_wait_hours: None,
+            free_float: Some(free[i]),
         })
         .collect();
 
-    let chain = driving_chain(&nodes, &ids, &placed, &req.capacities);
+    let chain = driving_chain(&nodes, &ids, &placed, &req.capacities, &back, None);
     let chain_set: BTreeSet<usize> = chain.iter().map(|step| step.0).collect();
     let pct = req.project_buffer_pct / 100.0;
     let project_buffer_hours = pct * chain.iter().map(|step| nodes[step.0].len).sum::<f32>();
@@ -518,7 +612,12 @@ fn chain_links<H: Hour>(
 }
 
 /// Calendar CPM forward pass (section 3.6): placement without levelling.
-fn forward<H: Hour>(nodes: &[Node], order: &[usize], place: Place<'_, H>) -> Placed<H> {
+fn forward<H: Hour>(
+    nodes: &[Node],
+    order: &[usize],
+    place: Place<'_, H>,
+    back: Back<'_, H>,
+) -> Placed<H> {
     let n = nodes.len();
     let mut out = Placed {
         start: vec![H::ZERO; n],
@@ -526,11 +625,7 @@ fn forward<H: Hour>(nodes: &[Node], order: &[usize], place: Place<'_, H>) -> Pla
         unconstrained: vec![H::ZERO; n],
     };
     for &i in order {
-        let u = nodes[i]
-            .preds
-            .iter()
-            .map(|&(p, lag)| out.finish[p] + H::from_f32(lag))
-            .fold(H::ZERO, H::max);
+        let u = ready_at(&nodes[i], i, &out.start, &out.finish, back);
         let (s, f) = place(i, u);
         out.unconstrained[i] = u;
         out.start[i] = s;
@@ -548,6 +643,7 @@ fn level<H: Hour>(
     tail: &[f32],
     capacities: &BTreeMap<String, u32>,
     place: Place<'_, H>,
+    back: Back<'_, H>,
 ) -> Result<Placed<H>, PlannerError> {
     let n = nodes.len();
     // Allocate units only for resources that carry work, and never more than
@@ -582,12 +678,7 @@ fn level<H: Hour>(
             if !start[i].is_nan() || nodes[i].preds.iter().any(|&(p, _)| start[p].is_nan()) {
                 continue;
             }
-            let ready = nodes[i]
-                .preds
-                .iter()
-                .map(|&(p, lag)| finish[p] + H::from_f32(lag))
-                .fold(H::ZERO, H::max);
-            let mut u = ready;
+            let mut u = ready_at(&nodes[i], i, &start, &finish, back);
             if nodes[i].len > 0.0 {
                 for (resource, claim) in &nodes[i].resources {
                     let mut availability = units[resource].clone();
@@ -659,15 +750,20 @@ fn build_nodes(graph: &PlanGraph, key: &str) -> Result<Vec<Node>, PlannerError> 
         .deliverables
         .iter()
         .map(|d| {
-            let mut preds: BTreeMap<usize, f32> = BTreeMap::new();
+            let mut preds: BTreeMap<(usize, &str), DependencyLink> = BTreeMap::new();
             for p in &d.prerequisites {
                 let &pi = index
                     .get(p.id())
                     .ok_or_else(|| PlannerError::InvalidGraph {
                         reason: format!("{} lists unknown prerequisite {}", d.id, p.id()),
                     })?;
-                let lag = preds.entry(pi).or_insert(0.0);
-                *lag = lag.max(p.lag_hours().max(0.0));
+                let link = preds
+                    .entry((pi, p.relation().as_str()))
+                    .or_insert(DependencyLink {
+                        relation: p.relation(),
+                        lag_hours: p.lag_hours(),
+                    });
+                link.lag_hours = link.lag_hours.max(p.lag_hours());
             }
             let wall_clock_only = d
                 .metadata
@@ -693,7 +789,7 @@ fn build_nodes(graph: &PlanGraph, key: &str) -> Result<Vec<Node>, PlannerError> 
                 len: crate::schedule::scheduled_length(d, &estimator),
                 resource,
                 resources,
-                preds: preds.into_iter().collect(),
+                preds: preds.into_iter().map(|((pi, _), link)| (pi, link)).collect(),
             })
         })
         .collect()
@@ -790,23 +886,34 @@ fn topological_order(nodes: &[Node]) -> Result<Vec<usize>, PlannerError> {
     }
 }
 
-/// Longest remaining tail per node: its length plus the heaviest successor
-/// (edge lag + that successor's tail). Filled in reverse topological order,
-/// so no recursion.
+/// Longest remaining tail per node, measured from its start: its length,
+/// or more when a successor link carries on (for `fs` the length plus lag
+/// plus the successor's tail; an `ss`/`sf` link starts from this node's
+/// start, an `ff`/`sf` link ends at the successor's finish). Filled in
+/// reverse topological order, so no recursion.
 fn tails(nodes: &[Node], order: &[usize]) -> Vec<f32> {
-    let mut succs: Vec<Vec<(usize, f32)>> = vec![Vec::new(); nodes.len()];
+    let mut succs: Vec<Vec<(usize, DependencyLink)>> = vec![Vec::new(); nodes.len()];
     for (i, n) in nodes.iter().enumerate() {
-        for &(p, lag) in &n.preds {
-            succs[p].push((i, lag));
+        for &(p, link) in &n.preds {
+            succs[p].push((i, link));
         }
     }
     let mut tail = vec![0.0_f32; nodes.len()];
     for &i in order.iter().rev() {
+        let len = nodes[i].len;
         let best = succs[i]
             .iter()
-            .map(|&(s, lag)| lag + tail[s])
+            .map(|&(s, link)| {
+                let from = if link.relation.from_start() { -len } else { 0.0 };
+                let to = if link.relation.to_finish() {
+                    tail[s] - nodes[s].len
+                } else {
+                    tail[s]
+                };
+                from + link.lag_hours + to
+            })
             .fold(0.0_f32, f32::max);
-        tail[i] = nodes[i].len + best;
+        tail[i] = len + best;
     }
     tail
 }
@@ -816,11 +923,18 @@ fn tails(nodes: &[Node], order: &[usize]) -> Vec<f32> {
 /// calendar; the walk always continues from `unconstrained`. On the
 /// calendar-free clock `unconstrained == start`, so no link is a calendar
 /// link.
+///
+/// `pauses` (calendar schedules) holds each deliverable's closed time
+/// inside its placed span (#152); it counts as calendar wait too, so a link
+/// that paused for a closed window reports `calendar` even when it started
+/// as soon as it was ready.
 fn driving_chain<H: Hour>(
     nodes: &[Node],
     ids: &[&str],
     placed: &Placed<H>,
     capacities: &BTreeMap<String, u32>,
+    back: Back<'_, H>,
+    pauses: Option<&[H]>,
 ) -> Vec<ChainStep<H>> {
     let (start, finish) = (&placed.start, &placed.finish);
     let Some(mut cur) = (0..nodes.len()).min_by(|&a, &b| {
@@ -833,7 +947,9 @@ fn driving_chain<H: Hour>(
     let mut rev = Vec::new();
     loop {
         let s = placed.unconstrained[cur];
-        let wait = (start[cur] - s > H::EPS).then(|| start[cur] - s);
+        let pause = pauses.map_or(H::ZERO, |p| p[cur]);
+        let waited = start[cur] - s + pause;
+        let wait = (waited > H::EPS).then_some(waited);
         let kind = |k: WaitKind| {
             if wait.is_some() {
                 WaitKind::Calendar
@@ -848,7 +964,9 @@ fn driving_chain<H: Hour>(
         let dep = nodes[cur]
             .preds
             .iter()
-            .filter(|&&(p, lag)| (finish[p] + H::from_f32(lag) - s).abs() <= H::EPS)
+            .filter(|&&(p, link)| {
+                (link_bound(link, cur, start[p], finish[p], back) - s).abs() <= H::EPS
+            })
             .map(|&(p, _)| p)
             .min_by(|&a, &b| ids[a].cmp(ids[b]));
         if let Some(p) = dep {
@@ -908,7 +1026,7 @@ fn feeding_buffers(
     let mut head: Vec<usize> = (0..nodes.len()).collect();
     for &i in order {
         let mut top: Option<usize> = None;
-        for &(p, _) in nodes[i].preds.iter().filter(|(p, _)| !chain.contains(p)) {
+        for p in pred_ids(&nodes[i]).filter(|p| !chain.contains(p)) {
             let take = match top {
                 None => true,
                 Some(t) => {
@@ -939,7 +1057,7 @@ fn feeding_buffers(
 
     let mut out = Vec::new();
     for &c in chain {
-        for &(p, _) in nodes[c].preds.iter().filter(|(p, _)| !chain.contains(p)) {
+        for p in pred_ids(&nodes[c]).filter(|p| !chain.contains(p)) {
             out.push(FeedingBuffer {
                 joins: ids[c].to_string(),
                 from_chain: path_to(p).iter().map(|&i| ids[i].to_string()).collect(),
