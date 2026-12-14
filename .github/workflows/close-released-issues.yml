@@ -1,0 +1,54 @@
+name: close released issues
+
+# GitHub only acts on "Closes #N" when the pull request carrying it merges into
+# the default branch. Feature pull requests merge into `dev`, so their closing
+# keywords never fire, and the `dev` -> `main` release pull request does not
+# inherit them. When a release pull request merges into `main`, this closes
+# every still-open issue that the release's `dev` pull requests close, with a
+# comment naming those pull requests and the release.
+#
+# workflow_dispatch reruns it for one release pull request; `dry_run` lists
+# what would be closed without changing anything.
+
+on:
+    pull_request:
+        types: [closed]
+        branches: [main]
+    workflow_dispatch:
+        inputs:
+            release_pr:
+                description: Release pull request number (dev -> main, merged)
+                required: true
+            dry_run:
+                description: List the issues without closing them
+                type: boolean
+                default: true
+
+permissions:
+    contents: read
+    issues: write
+    pull-requests: read
+
+concurrency:
+    group: close-released-issues-${{ github.event.pull_request.number || inputs.release_pr }}
+    cancel-in-progress: false
+
+jobs:
+    close:
+        name: close issues fixed by the release
+        if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+            - name: Close the issues the release fixed
+              shell: bash
+              env:
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  GITHUB_REPOSITORY: ${{ github.repository }}
+                  RELEASE_PR: ${{ github.event.pull_request.number || inputs.release_pr }}
+                  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '0' }}
+              run: node scripts/close-released-issues.mjs "$RELEASE_PR" | tee -a "$GITHUB_STEP_SUMMARY"

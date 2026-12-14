@@ -66,6 +66,14 @@ Then open a pull request with base `main` and head `dev`. The gitflow guard
 check, then merge it with a **merge commit**, not squash or rebase, so `main`
 and `dev` keep a shared history.
 
+After the merge, the `close-released-issues` workflow closes the issues the
+release fixed. GitHub only acts on `Closes #N` in pull requests that target the
+default branch, so the keywords in feature pull requests into `dev` never fire;
+the workflow reads them from every `dev` pull request in the release and closes
+each issue that is still open, with a comment naming them. Check its run
+summary. To rerun it, or list the issues first, run it by hand with the release
+pull request number (`dry_run` defaults to true).
+
 ## 4. Tag `main`
 
 ```sh
