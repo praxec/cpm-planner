@@ -187,3 +187,7 @@ pub use server::{
     TOOL_HEARTBEAT, TOOL_MARK_STATUS, TOOL_REVIEW, TOOL_STATUS, TOOL_SUBMIT, plan_tool_definitions,
 };
 pub use task::{Bottleneck, CriticalPathResult, Task, TaskBatch, TaskKind, TaskStatus};
+
+// Plan-of-plans (#154): child plan nodes and project-mode lint.
+pub mod child_plans;
+pub mod project_lint;

@@ -809,6 +809,19 @@ pub enum PlannerError {
     )]
     BaselineRequired { plan_id: String },
 
+    /// `mark_status` or `accept` targeted a child plan node
+    /// (`metadata.child_plan`, #154), whose status is derived from its child
+    /// line and cannot be set directly.
+    #[error(
+        "CHILD_PLAN_DERIVED: deliverable {deliverable_id} in plan {plan_id} stands for plan \
+         line '{line}'; its status is derived from that line and cannot be set directly"
+    )]
+    ChildPlanDerived {
+        plan_id: String,
+        deliverable_id: String,
+        line: String,
+    },
+
     /// Catch-all for backend failures (DB unavailable, serialization
     /// errors against the persistence layer, etc.). Wraps the underlying
     /// `anyhow::Error` so the caller can introspect via `source()`.
