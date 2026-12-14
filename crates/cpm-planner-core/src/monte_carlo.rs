@@ -434,7 +434,7 @@ impl Kernel {
                 };
                 let bound = anchor + f64::from(link.lag_hours);
                 ready = ready.max(if link.relation.to_finish() {
-                    w.retreat(bound, len)
+                    w.start_to_finish_after(bound, len)
                 } else {
                     bound
                 });
@@ -670,6 +670,41 @@ mod tests {
         let mut mismatches: Vec<String> = Vec::new();
         for g in 0..20 {
             let mut tasks = random_tasks(&mut rng);
+            let mut kernel = Kernel::new(&tasks).unwrap();
+            let makespan = kernel.run();
+            let result = CpmAlgorithm::calculate(&mut tasks);
+            if (makespan - result.critical_path_duration).abs() > 1e-3 {
+                mismatches.push(format!("graph {g}: makespan"));
+            }
+            for (i, t) in tasks.iter().enumerate() {
+                if (kernel.float[i] - t.float).abs() > 1e-3 {
+                    mismatches.push(format!("graph {g}: float of {}", t.id));
+                }
+            }
+        }
+        assert_eq!(mismatches, Vec::<String>::new());
+    }
+
+    #[test]
+    fn index_kernel_matches_calculate_on_random_relation_graphs() {
+        use crate::plan::Relation;
+        use crate::task::DependencyLink;
+        let relations = [Relation::Fs, Relation::Ss, Relation::Ff, Relation::Sf];
+        let mut rng = ChaCha8Rng::seed_from_u64(160);
+        let mut mismatches: Vec<String> = Vec::new();
+        for g in 0..20 {
+            let mut tasks = random_tasks(&mut rng);
+            for t in &mut tasks {
+                for dep in t.dependencies.clone() {
+                    if rng.random_range(0..2) == 0 {
+                        let link = DependencyLink {
+                            relation: relations[rng.random_range(0..4usize)],
+                            lag_hours: rng.random_range(-3.0..5.0f32),
+                        };
+                        t.links_by_dependency.insert(dep, vec![link]);
+                    }
+                }
+            }
             let mut kernel = Kernel::new(&tasks).unwrap();
             let makespan = kernel.run();
             let result = CpmAlgorithm::calculate(&mut tasks);

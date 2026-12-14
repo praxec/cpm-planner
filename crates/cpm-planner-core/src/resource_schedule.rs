@@ -270,7 +270,13 @@ type Back<'a, H> = &'a dyn Fn(usize, H) -> H;
 /// predecessor's placed `start` and `finish`: a start link (`fs`, `ss`)
 /// bounds the start directly, a finish link (`ff`, `sf`) bounds the finish
 /// and goes through `back`.
-fn link_bound<H: Hour>(link: DependencyLink, i: usize, start: H, finish: H, back: Back<'_, H>) -> H {
+fn link_bound<H: Hour>(
+    link: DependencyLink,
+    i: usize,
+    start: H,
+    finish: H,
+    back: Back<'_, H>,
+) -> H {
     let anchor = if link.relation.from_start() {
         start
     } else {
@@ -473,7 +479,8 @@ pub fn calendar_schedule(
     let tail = tails(&nodes, &order);
     let ids: Vec<&str> = graph.deliverables.iter().map(|d| d.id.as_str()).collect();
     let place = |i: usize, u: f64| clock.place(i, u, f64::from(nodes[i].len));
-    let back = |i: usize, f: f64| clock.windows[i].retreat(f, f64::from(nodes[i].len));
+    let back =
+        |i: usize, f: f64| clock.windows[i].start_to_finish_after(f, f64::from(nodes[i].len));
 
     let cpm = forward(&nodes, &order, &place, &back);
     let cpm_makespan = cpm.finish.iter().copied().fold(0.0_f64, f64::max);
@@ -789,7 +796,10 @@ fn build_nodes(graph: &PlanGraph, key: &str) -> Result<Vec<Node>, PlannerError> 
                 len: crate::schedule::scheduled_length(d, &estimator),
                 resource,
                 resources,
-                preds: preds.into_iter().map(|((pi, _), link)| (pi, link)).collect(),
+                preds: preds
+                    .into_iter()
+                    .map(|((pi, _), link)| (pi, link))
+                    .collect(),
             })
         })
         .collect()
@@ -904,7 +914,11 @@ fn tails(nodes: &[Node], order: &[usize]) -> Vec<f32> {
         let best = succs[i]
             .iter()
             .map(|&(s, link)| {
-                let from = if link.relation.from_start() { -len } else { 0.0 };
+                let from = if link.relation.from_start() {
+                    -len
+                } else {
+                    0.0
+                };
                 let to = if link.relation.to_finish() {
                     tail[s] - nodes[s].len
                 } else {

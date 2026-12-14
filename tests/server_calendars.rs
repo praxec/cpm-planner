@@ -127,7 +127,10 @@ async fn schedule_without_calendar_is_the_calendar_free_schedule() {
     let library =
         cpm_planner::resource_schedule::resource_schedule(&typed_graph(), &schedule_request())
             .expect("schedule");
-    assert_eq!(without_near_critical(resp), serde_json::to_value(&library).unwrap());
+    assert_eq!(
+        without_near_critical(resp),
+        serde_json::to_value(&library).unwrap()
+    );
 }
 
 #[tokio::test]
@@ -163,7 +166,10 @@ async fn schedule_with_calendar_equals_the_library_calendar_schedule() {
         Some(&schedule_calendar(START)),
     )
     .expect("calendar schedule");
-    assert_eq!(without_near_critical(resp), serde_json::to_value(&library).unwrap());
+    assert_eq!(
+        without_near_critical(resp),
+        serde_json::to_value(&library).unwrap()
+    );
 }
 
 #[tokio::test]
@@ -192,7 +198,10 @@ async fn schedule_calendar_start_defaults_to_the_planner_clock() {
         Some(&schedule_calendar(CLOCK)),
     )
     .expect("calendar schedule");
-    assert_eq!(without_near_critical(resp), serde_json::to_value(&library).unwrap());
+    assert_eq!(
+        without_near_critical(resp),
+        serde_json::to_value(&library).unwrap()
+    );
 }
 
 #[tokio::test]
@@ -282,7 +291,10 @@ async fn simulate_without_calendar_is_the_calendar_free_simulation() {
     .await;
     let library =
         cpm_planner::simulate::simulate(&typed_graph(), &simulate_request()).expect("simulate");
-    assert_eq!(without_near_critical(resp), serde_json::to_value(&library).unwrap());
+    assert_eq!(
+        without_near_critical(resp),
+        serde_json::to_value(&library).unwrap()
+    );
 }
 
 #[tokio::test]
@@ -300,7 +312,10 @@ async fn simulate_with_calendar_equals_the_library_calendar_simulation() {
         Some(&schedule_calendar(START)),
     )
     .expect("calendar simulate");
-    assert_eq!(without_near_critical(resp), serde_json::to_value(&library).unwrap());
+    assert_eq!(
+        without_near_critical(resp),
+        serde_json::to_value(&library).unwrap()
+    );
 }
 
 #[tokio::test]

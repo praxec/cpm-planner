@@ -6,7 +6,7 @@ use cpm_planner::calendar::{CalendarArgError, CalendarSpec, ScheduleCalendar};
 use cpm_planner::monte_carlo::{MonteCarloRequest, monte_carlo, monte_carlo_on_calendar};
 use cpm_planner::plan::{PlanGraph, PlannerError};
 use cpm_planner::resource_schedule::{
-    ResourceSchedule, ScheduleRequest, resource_schedule, resource_schedule_on_calendar,
+    ResourceSchedule, ScheduleRequest, WaitKind, resource_schedule, resource_schedule_on_calendar,
 };
 use cpm_planner::simulate::{SimulateRequest, simulate, simulate_on_calendar};
 use serde_json::{Value, json};
@@ -404,6 +404,65 @@ fn plan_start_outside_the_window_makes_the_first_link_a_calendar_wait() {
         json!([{"id": "day", "waited_on": "calendar", "waited_on_calendar": "owner",
                 "calendar_wait_hours": 9.0}])
     );
+}
+
+// ── #152: a closed window inside a placed task is calendar wait ─────────────
+
+/// The #152 reproduction: the owner works 10 h a day Monday to Saturday,
+/// 13:50-23:50 UTC. A 0.25 h owner step becomes ready Saturday 23:48Z,
+/// works two minutes, pauses until Monday 13:50Z and finishes 14:03Z.
+fn paused_over_the_weekend() -> ResourceSchedule {
+    let map = json!({
+        "default": {"hours_per_day": 24, "workdays": ALL_WEEK},
+        "owner": {"hours_per_day": 10, "day_start": "13:50",
+                  "workdays": ["mon", "tue", "wed", "thu", "fri", "sat"]}
+    });
+    let g = graph(json!([
+        work("lead", "agent", 23.8, &[]),
+        work("step", "owner", 0.25, &["lead"]),
+    ]));
+    levelled(&g, &worked_caps(), &on(map, "2026-11-21T00:00:00Z"))
+}
+
+#[test]
+fn pause_inside_a_task_counts_as_its_calendar_wait() {
+    let wait = row(&paused_over_the_weekend(), "step")
+        .calendar_wait_hours
+        .expect("wait");
+    assert!((wait - 38.0).abs() < 1e-3, "got {wait}");
+}
+
+#[test]
+fn pause_inside_a_task_makes_its_driving_link_a_calendar_wait() {
+    let s = paused_over_the_weekend();
+    let link = s
+        .driving_chain
+        .iter()
+        .find(|l| l.id == "step")
+        .expect("link");
+    assert_eq!(
+        (link.waited_on, link.waited_on_calendar.as_deref()),
+        (WaitKind::Calendar, Some("owner"))
+    );
+}
+
+#[test]
+fn paused_task_still_finishes_monday_afternoon() {
+    assert_eq!(
+        // To the nearest minute: 23.8 h is not exact in f32.
+        (row(&paused_over_the_weekend(), "step")
+            .finish_at
+            .expect("finish")
+            + chrono::Duration::seconds(30))
+        .format("%a %H:%M")
+        .to_string(),
+        "Mon 14:03"
+    );
+}
+
+#[test]
+fn work_inside_one_window_reports_no_calendar_wait() {
+    assert_eq!(row(&worked(2.0), "release").calendar_wait_hours, Some(0.0));
 }
 
 #[test]
@@ -805,4 +864,3 @@ fn simulate_on_no_calendar_is_byte_for_byte_simulate() {
         serde_json::to_string(&plain).expect("json")
     );
 }
-

@@ -539,13 +539,15 @@ pub(crate) fn hash_graph(graph: &PlanGraph) -> String {
 pub(crate) use cpm_planner_core::validate::validate_graph;
 
 /// Build a new plan from a validated graph: CPM result, a fresh id, and
-/// initial statuses (no prerequisites -> Ready, else Pending).
+/// initial statuses (nothing gates the start -> Ready, else Pending; only
+/// `fs` and `ss` prerequisites gate starting, #160).
 fn initial_plan(graph: PlanGraph) -> Result<(PlanId, PlanState), PlannerError> {
     let cached_result = crate::schedule::compute_cpm(&graph)?;
     let mut statuses: HashMap<String, DeliverableStatus> =
         HashMap::with_capacity(graph.deliverables.len());
+    let none: HashMap<String, DeliverableStatus> = HashMap::new();
     for d in &graph.deliverables {
-        let status = if d.prerequisites.is_empty() {
+        let status = if crate::graph::unmet_prerequisites(d, &none, false).is_empty() {
             DeliverableStatus::Ready
         } else {
             DeliverableStatus::Pending
@@ -2395,8 +2397,7 @@ impl Planner for BasicCpmPlanner {
                         .iter()
                         .find(|d| d.id == deliverable_id)
                         .is_some_and(|d| {
-                            crate::graph::unmet_prerequisites(d, &state.statuses, false)
-                                .is_empty()
+                            crate::graph::unmet_prerequisites(d, &state.statuses, false).is_empty()
                         });
                     let revived = if prereqs_complete {
                         DeliverableStatus::Ready

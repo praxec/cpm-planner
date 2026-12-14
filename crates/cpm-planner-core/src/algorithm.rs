@@ -502,8 +502,11 @@ impl CpmAlgorithm {
                 .filter_map(|d| by_id.get(d.as_str()).copied())
                 .filter(|p| {
                     current.links(&p.id).any(|l| {
-                        let bound =
-                            l.earliest_start(p.earliest_start, p.earliest_finish, current.effort_hours);
+                        let bound = l.earliest_start(
+                            p.earliest_start,
+                            p.earliest_finish,
+                            current.effort_hours,
+                        );
                         (bound - current.earliest_start).abs() < TIGHT_EPS
                     })
                 })

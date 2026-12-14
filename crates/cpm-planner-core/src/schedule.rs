@@ -365,8 +365,7 @@ fn float_kinds(tasks: &[Task]) -> Vec<FloatKinds> {
                         .map(|l| l.earliest_start(p.latest_start, p.latest_finish, t.effort_hours))
                 })
                 .fold(0.0_f32, f32::max);
-            let independent =
-                slack_from(late_start, late_start + t.effort_hours).clamp(0.0, free);
+            let independent = slack_from(late_start, late_start + t.effort_hours).clamp(0.0, free);
             FloatKinds {
                 free,
                 independent,
