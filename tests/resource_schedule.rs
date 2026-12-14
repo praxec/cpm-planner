@@ -98,6 +98,8 @@ fn lag_delays_ready_time() {
         consumes: None,
         kind: None,
         lag_hours: Some(3.0),
+        relation: None,
+        artifact_ref: None,
     }];
     let g = graph(vec![d("a", 2.0, "x", &[]), b]);
     let s = run(&g, &req(&[("x", 2)]));

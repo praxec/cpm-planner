@@ -1,0 +1,21 @@
+[
+  {
+    "project": "fixture",
+    "name": "chrono",
+    "selected_variant": "main",
+    "archived": false,
+    "variants": [
+      {
+        "variant": "main",
+        "plan_id": "plan_b9c94da1cb7a4fee90f747795d8a91bd",
+        "selected": true,
+        "archived": false,
+        "head_revision": 2,
+        "complete": 2,
+        "total": 6,
+        "plan_complete": false,
+        "makespan": 4.0
+      }
+    ]
+  }
+]

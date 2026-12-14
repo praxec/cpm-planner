@@ -44,6 +44,8 @@
 //! | `plan.overview`          | [`crate::overview::overview`] |
 //! | `plan.explain`           | [`crate::explain::explain`]   |
 //! | `plan.optimize`          | [`crate::optimize::optimize`] |
+//! | `plan.refresh_evidence`  | [`Planner::refresh_evidence`] |
+//! | `plan.crash`             | [`crate::crash::crash`]       |
 //!
 //! # Plan review
 //!
@@ -68,7 +70,7 @@
 //! `INVALID_CAPACITIES:`, `VARIANT_NOT_SELECTED:`, `ARCHIVE_REFUSED:`,
 //! `INVALID_PATH:`, `INVALID_ACTUALS:`, `INVALID_VALUE:`, `INVALID_EVIDENCE:`,
 //! `EVIDENCE_SCOPE_MISMATCH:`, `EVIDENCE_REQUIRED:`, `EVIDENCE_STALE:`,
-//! `NOT_BASELINED:`, `BACKEND_ERROR:`) are
+//! `EVIDENCE_CONFLICT:`, `NOT_BASELINED:`, `BACKEND_ERROR:`) are
 //! stable machine-parseable signals — see `core::plan` for the contract.
 //! Malformed arguments yield `invalid_params` with the serde error.
 //!
@@ -109,7 +111,7 @@ use crate::project::ProjectRoot;
 use crate::resource_schedule::{ScheduleRequest, resource_schedule_on_calendar};
 use crate::review::{Judge, ReviewReport, ReviewRequest, ReviewScope};
 use crate::simulate::SimulateRequest;
-use chrono::{DateTime, Utc};
+use crate::time::UtcDateTime;
 use rmcp::ErrorData as McpError;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation,
@@ -155,6 +157,8 @@ pub const TOOL_REVIEW: &str = "plan.review";
 pub const TOOL_OVERVIEW: &str = "plan.overview";
 pub const TOOL_EXPLAIN: &str = "plan.explain";
 pub const TOOL_OPTIMIZE: &str = "plan.optimize";
+pub const TOOL_REFRESH_EVIDENCE: &str = "plan.refresh_evidence";
+pub const TOOL_CRASH: &str = "plan.crash";
 
 /// Most `plan.review` calls running at once; further calls wait for a slot.
 /// Each review is one billed OpenRouter request plus up to 65 simulates.
@@ -190,6 +194,8 @@ pub const PLAN_TOOL_NAMES: &[&str] = &[
     TOOL_OVERVIEW,
     TOOL_EXPLAIN,
     TOOL_OPTIMIZE,
+    TOOL_REFRESH_EVIDENCE,
+    TOOL_CRASH,
 ];
 
 // ---------------------------------------------------------------------------
@@ -318,6 +324,28 @@ struct MarkStatusArgs {
     evidence: Option<EvidenceArg>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RefreshEvidenceArgs {
+    #[serde(default)]
+    plan_id: Option<String>,
+    #[serde(default)]
+    plan: Option<String>,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(alias = "id")]
+    deliverable_id: String,
+    caller_id: String,
+    action: crate::plan::RefreshAction,
+    #[serde(default)]
+    evidence: Option<EvidenceArg>,
+    reason: String,
+    #[serde(default)]
+    expected_latest: Option<String>,
+}
+
 /// The `evidence` argument of `plan.mark_status` and `plan.accept`: a note
 /// or an evidence record object. Any other JSON type stays an argument
 /// parsing error (`invalid_params`), as it was when the field was a string;
@@ -394,6 +422,10 @@ struct GraphOrPlanIdArgs {
     plan_id: Option<String>,
     #[serde(default)]
     path: Option<String>,
+    /// Raise the strict lint rules (`docs/lint.md`); `CPM_STRICT_LINT=1`
+    /// does the same.
+    #[serde(default)]
+    strict: bool,
 }
 
 /// `plan.schedule`: the graph/plan selector plus the leveling inputs
@@ -417,7 +449,11 @@ struct ScheduleToolArgs {
     calendar: Option<Value>,
     /// Plan start for a calendar placement; defaults to the planner clock.
     #[serde(default)]
-    start: Option<DateTime<Utc>>,
+    start: Option<UtcDateTime>,
+    /// Threshold of the `near_critical` list (#161); default 10% of the
+    /// CPM makespan.
+    #[serde(default)]
+    near_critical_hours: Option<f32>,
 }
 
 /// `plan.simulate`: the graph/plan selector plus optional leveling and
@@ -440,7 +476,7 @@ struct SimulateToolArgs {
     #[serde(default)]
     calendar: Option<Value>,
     #[serde(default)]
-    start: Option<DateTime<Utc>>,
+    start: Option<UtcDateTime>,
 }
 
 // ── Portfolio tool args ─────────────────────────────────────────────────────
@@ -569,7 +605,7 @@ struct BaselineArgs {
     #[serde(default)]
     project: Option<String>,
     #[serde(default)]
-    start: Option<DateTime<Utc>>,
+    start: Option<UtcDateTime>,
     /// Absent inherits the previous baseline's calendar, `null` counts
     /// wall-clock hours, an object is one calendar or a per-resource map.
     #[serde(default)]
@@ -577,7 +613,7 @@ struct BaselineArgs {
     #[serde(default)]
     reason: Option<String>,
     #[serde(default)]
-    backfill_from: Option<DateTime<Utc>>,
+    backfill_from: Option<UtcDateTime>,
     #[serde(default)]
     capacities: Option<std::collections::BTreeMap<String, u32>>,
     #[serde(default)]
@@ -601,7 +637,7 @@ struct EvArgs {
     #[serde(default)]
     project: Option<String>,
     #[serde(default)]
-    as_of: Option<DateTime<Utc>>,
+    as_of: Option<UtcDateTime>,
 }
 
 /// `plan.snapshot`: append an EV snapshot and render the history.
@@ -617,7 +653,7 @@ struct SnapshotArgs {
     #[serde(default)]
     project: Option<String>,
     #[serde(default)]
-    as_of: Option<DateTime<Utc>>,
+    as_of: Option<UtcDateTime>,
     #[serde(default)]
     format: SnapshotFormat,
 }
@@ -670,7 +706,7 @@ struct OverviewArgs {
     #[serde(default)]
     project: Option<String>,
     #[serde(default)]
-    as_of: Option<DateTime<Utc>>,
+    as_of: Option<UtcDateTime>,
     #[serde(default)]
     detail: Detail,
     #[serde(default)]
@@ -699,7 +735,7 @@ struct ExplainArgs {
     #[serde(default)]
     deliverable_id: Option<String>,
     #[serde(default)]
-    as_of: Option<DateTime<Utc>>,
+    as_of: Option<UtcDateTime>,
     #[serde(default)]
     limit: Option<usize>,
     #[serde(default)]
@@ -725,6 +761,39 @@ struct OptimizeToolArgs {
     project_buffer_pct: Option<f32>,
     #[serde(default)]
     max_proposals: Option<usize>,
+}
+
+/// `plan.crash`: the graph selector, the target, optional levelling and
+/// calendar inputs, and the near-critical threshold (#162).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CrashToolArgs {
+    #[serde(default)]
+    graph: Option<PlanGraph>,
+    #[serde(default)]
+    plan_id: Option<String>,
+    #[serde(default)]
+    plan: Option<String>,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    target_hours: Option<f32>,
+    #[serde(default)]
+    target_finish: Option<UtcDateTime>,
+    #[serde(default)]
+    capacities: Option<std::collections::BTreeMap<String, u32>>,
+    #[serde(default)]
+    resource_key: Option<String>,
+    #[serde(default)]
+    project_buffer_pct: Option<f32>,
+    #[serde(default, alias = "calendar")]
+    calendars: Option<Value>,
+    #[serde(default)]
+    start: Option<UtcDateTime>,
+    #[serde(default)]
+    near_critical_hours: Option<f32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -757,6 +826,14 @@ impl OkResponse {
             baseline_taken,
         }
     }
+}
+
+/// `plan.accept`'s response: `ok` plus what the accept did.
+#[derive(Debug, Serialize)]
+struct AcceptResponse {
+    ok: bool,
+    #[serde(flatten)]
+    outcome: crate::plan::AcceptOutcome,
 }
 
 #[derive(Debug, Serialize)]
@@ -965,7 +1042,7 @@ fn evidence_schema(description: &str) -> Value {
             { "type": "string", "maxLength": 2048 },
             {
                 "type": "object",
-                "description": "Evidence record, schema_version 1: {schema_version: 1, scope: focused|gate|manual_approval|external_signoff|merge|publish|activation, summary (1..2048 chars), ref?, party? (external_signoff only), identity? {schema_version: 1, tree, dependency_lock, toolchain, test_contract, environment}}. Malformed: INVALID_EVIDENCE.",
+                "description": "Evidence record, schema_version 1: {schema_version: 1, scope: focused|gate|manual_approval|external_signoff|merge|publish|activation, summary (1..2048 chars), ref?, party? (external_signoff only), identity? {schema_version: 1, tree, dependency_lock, toolchain, test_contract, environment}}. Required identity fields: focused and gate all five; merge and publish tree; activation tree and environment; manual_approval and external_signoff none. A gate (metadata.kind gate, default scope gate) closes only with this record, never a string, e.g. {\"schema_version\":1,\"scope\":\"gate\",\"summary\":\"nextest all-targets: 812 passed\",\"ref\":\"https://ci.example/runs/4411\",\"identity\":{\"schema_version\":1,\"tree\":\"git-tree:4b825dc6\",\"dependency_lock\":\"sha256:9f2c0e1a\",\"toolchain\":\"rustc 1.89.0\",\"test_contract\":\"nextest:all-targets@v1\",\"environment\":\"linux-x86_64\"}}; with metadata.candidate the identity must equal the candidate's newest recorded identity. Malformed: INVALID_EVIDENCE.",
                 "properties": {
                     "schema_version": { "type": "integer", "enum": [1] },
                     "scope": { "type": "string", "enum": ["focused", "gate", "manual_approval", "external_signoff", "merge", "publish", "activation"] },
@@ -1146,7 +1223,10 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                  Complete, Ready or InProgress requires all prerequisites \
                  complete (PREREQUISITES_INCOMPLETE) and is audited; other \
                  lockless marks are audited too, and an already-complete deliverable \
-                 cannot be changed (LOCK_NOT_HELD). A lockless in_progress persists \
+                 cannot be changed (LOCK_NOT_HELD; use plan.refresh_evidence for its \
+                 evidence). LOCK_NOT_HELD names the lease state (no_lease, \
+                 held_by_other with holder and expiry, expired) and the next call. \
+                 A lockless in_progress persists \
                  across restarts and is not leasable; hand it back with a lockless \
                  ready (or other status) mark. plan.force_release does not affect it. \
                  Optional earned-value progress: \
@@ -1181,7 +1261,7 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                         "maximum": 1000000,
                         "description": "Total effort spent so far, in hours; replaces the stored value and takes precedence over leased hours for actual cost."
                     },
-                    "evidence": evidence_schema("One evidence entry, appended to the deliverable's evidence list (at most 100 entries): a note (<= 2048 chars) or an evidence record object. A record whose scope may not close the deliverable is EVIDENCE_SCOPE_MISMATCH; closing a deliverable with a declared metadata.evidence_scope needs a matching record (EVIDENCE_REQUIRED); a gate's record must match its candidate (EVIDENCE_STALE).")
+                    "evidence": evidence_schema("One evidence entry, appended to the deliverable's evidence list (at most 100 entries): a note (<= 2048 chars) or an evidence record object. A record whose scope may not close the deliverable is EVIDENCE_SCOPE_MISMATCH; closing a deliverable with a declared metadata.evidence_scope, or a gate whose candidate holds an identity, needs a matching record (EVIDENCE_REQUIRED, which names the scope, the identity fields and an example); a gate's record must match its candidate (EVIDENCE_STALE). A Complete deliverable's evidence is replaced or withdrawn with plan.refresh_evidence.")
                 })),
                 "required": ["deliverable_id", "caller_id", "status"]
             })),
@@ -1242,7 +1322,11 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                  holding its lease. Requires all prerequisites Complete and \
                  evidence (a note or an evidence record object; records are checked \
                  as on plan.mark_status); audited. A live lease held by someone else is refused \
-                 (LOCK_HELD) unless override_lock is true. \
+                 (LOCK_HELD) unless override_lock is true. Returns ok with changed, \
+                 evidence_recorded, status, previous_identity, latest_identity, \
+                 supplied_identity and next_action (an accept of an already Complete \
+                 deliverable is a no-op that names plan.refresh_evidence when its \
+                 evidence differs). \
                  Select the plan by plan_id, plan line name, or active: true.",
             ),
             schema_object(json!({
@@ -1250,7 +1334,7 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                 "properties": with_plan_selector(json!({
                     "deliverable_id": { "type": "string" },
                     "accepted_by":    { "type": "string" },
-                    "evidence":       evidence_schema("Acceptance evidence: a note or an evidence record object (for example scope manual_approval, or gate for a gate deliverable), appended to the deliverable's evidence list and the audit event."),
+                    "evidence":       evidence_schema("Acceptance evidence: a note or an evidence record object (scope manual_approval for an approval; scope gate with all five identity fields for a gate deliverable, which a note never closes), appended to the deliverable's evidence list and the audit event. Accepting a deliverable already Complete stores nothing: the response says changed: false, evidence_recorded: false and, when the evidence differs, next_action names plan.refresh_evidence."),
                     "override_lock": {
                         "type": "boolean",
                         "description": "Take over a live lease held by another caller."
@@ -1267,14 +1351,41 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                  not targeting a contract, deliverables feeding no milestone, and \
                  unordered file overlaps. Linting by plan_id also adds NO_BASELINE \
                  (warning) when the plan is executable and has recorded progress but no \
-                 earned-value baseline. Provide exactly one of graph, plan_id, or path.",
+                 earned-value baseline. Provide exactly one of graph, plan_id, or path. \
+                 Child plan nodes (metadata.child_plan: \"<line>\") are read through: their \
+                 owned_files include the child line's, PARENT_EDGE_NOT_CONTRACT flags edges \
+                 across the boundary that are not interface edges to a contract or fan-ins \
+                 into a gate/integration, and child links that loop across lines are CYCLE. \
+                 Project mode (project: true, or lines: [...] to name lines; project_key \
+                 defaults to the discovered root) lints every line's selected variant \
+                 together instead: per-line reports plus CROSS_LINE_FILE_OVERLAP (error when \
+                 a claim is exclusive), CROSS_LINE_DUPLICATE, CROSS_LINE_PLACEHOLDER, \
+                 CROSS_LINE_STATUS_CONTRADICTION and cross-line CYCLE.",
             ),
             schema_object(json!({
                 "type": "object",
                 "properties": {
                     "graph": graph_selector_schema(),
                     "plan_id": plan_id_schema(),
-                    "path": path_schema()
+                    "path": path_schema(),
+                    "project": {
+                        "type": "boolean",
+                        "description": "Project mode: lint the selected variant of every plan line of the project together (not with graph, plan_id or path)."
+                    },
+                    "lines": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "minItems": 1,
+                        "description": "Project mode over these plan lines only (child lines still resolve)."
+                    },
+                    "project_key": {
+                        "type": "string",
+                        "description": "Project of project mode (default: the discovered project root)."
+                    },
+                    "strict": {
+                        "type": "boolean",
+                        "description": "Raise the strict rules (docs/lint.md): EDGE_NO_ARTIFACT_REF per edge and CONTRACT_SEAM_UNCHECKED to warning, WORK_WITHOUT_FILES on executor-owned work to error, untagged contract seams reported. CPM_STRICT_LINT=1 does the same; CPM_STRICT_EDGES=1 raises EDGE_NO_ARTIFACT_REF alone. Default false."
+                    }
                 },
                 "additionalProperties": false
             })),
@@ -1296,7 +1407,11 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                  calendar or a per-resource map with a default entry) and start \
                  place the schedule on working windows: wall-clock hours from start, \
                  start_at/finish_at per row, calendar_wait_hours, cpm_makespan and \
-                 driving-chain links waited_on \"calendar\".",
+                 driving-chain links waited_on \"calendar\". Rows report free_float \
+                 (levelled slack before a successor's bound); near_critical lists \
+                 [{id, total_float}] with 0 < CPM total float <= near_critical_hours \
+                 (default 10% of the CPM makespan). Edges may be fs (default), ss, ff \
+                 or sf with lag_hours (negative = lead).",
             ),
             schema_object(json!({
                 "type": "object",
@@ -1315,7 +1430,8 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                         "description": "Project buffer as a percentage of the driving chain (default 25)."
                     },
                     "calendar": schedule_calendar_schema(),
-                    "start": schedule_start_schema()
+                    "start": schedule_start_schema(),
+                    "near_critical_hours": near_critical_hours_schema()
                 },
                 "required": ["capacities"],
                 "additionalProperties": false
@@ -1752,7 +1868,11 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                  provider or network call; provide exactly one of graph, plan_id, or \
                  path). Proposes plan.fork edit lists that make the plan shorter, \
                  cheaper or simpler: merge (same-owner deliverables sharing a file), \
-                 false_dependency, parallel_cohort, gate_consolidation and gate_bypass. \
+                 false_dependency, parallel_cohort, gate_consolidation, gate_bypass, \
+                 relationship_type (fs to ss + lag from metadata.available_at), \
+                 fan_in_union (FAN_IN_CARAVAN) and pool_route (a cheaper \
+                 metadata.modes pool within free float); no candidate ever makes \
+                 the graph cyclic. \
                  Each proposal is checked by lint, the schedule and simulate, keeps \
                  every acceptance criterion, gate, milestone, approval, interface \
                  contract and owned file, never lengthens the makespan (the leveled one \
@@ -1773,6 +1893,80 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                     "resource_key": { "type": "string", "description": "Metadata key naming a deliverable's resource (default \"owner\"); requires capacities." },
                     "project_buffer_pct": { "type": "number", "minimum": 0, "maximum": 100, "description": "Project buffer percentage (default 25); requires capacities." },
                     "max_proposals": { "type": "integer", "minimum": 1, "description": "Most proposals returned (default 32); truncated is true when more were found." }
+                },
+                "additionalProperties": false
+            })),
+        ),
+        Tool::new(
+            Cow::Borrowed(TOOL_REFRESH_EVIDENCE),
+            Cow::Borrowed(
+                "Append-only evidence lifecycle of a Complete deliverable, without a \
+                 lease and without reopening it or changing its definition. \
+                 action refresh records re-verified evidence (a record, checked as a \
+                 closing record: scope, declared scope, a gate's candidate); action \
+                 invalidate withdraws the newest evidence, so gates naming the \
+                 deliverable as metadata.candidate refuse to close (EVIDENCE_STALE \
+                 on invalidated) until a refresh. Each stored entry carries via \
+                 refresh|invalidate, previous_identity and reason; history is never \
+                 rewritten. Retrying the same refresh (same identity as the newest) \
+                 or invalidation is a no-op with changed: false. expected_latest is a \
+                 compare-and-set on the newest identity digest (\"none\" for none); a \
+                 mismatch is EVIDENCE_CONFLICT naming the current one. A deliverable \
+                 that is not Complete is INVALID_VALUE. Returns changed, \
+                 evidence_recorded, previous_identity, latest_identity, status, \
+                 stale_consumers (gates verifying it whose evidence is not current \
+                 against the latest identity) and next_action. Audited. \
+                 Select the plan by plan_id, plan line name, or active: true.",
+            ),
+            schema_object(json!({
+                "type": "object",
+                "properties": with_plan_selector(json!({
+                    "deliverable_id": { "type": "string", "description": "The Complete deliverable (alias: id)." },
+                    "caller_id": { "type": "string" },
+                    "action": { "type": "string", "enum": ["refresh", "invalidate"] },
+                    "evidence": evidence_schema("The re-verified evidence record; required for refresh (a note is INVALID_EVIDENCE), refused for invalidate."),
+                    "reason": { "type": "string", "minLength": 1, "maxLength": 2048, "description": "Why the evidence changed or was withdrawn; stored with the entry." },
+                    "expected_latest": { "type": "string", "description": "Compare-and-set: the newest evidence identity digest you last saw (previous_identity/latest_identity of an earlier response), or \"none\"." }
+                })),
+                "required": ["deliverable_id", "caller_id", "action", "reason"]
+            })),
+        ),
+        Tool::new(
+            Cow::Borrowed(TOOL_CRASH),
+            Cow::Borrowed(
+                "Offline, deterministic least-cost crashing across executor pools \
+                 (read-only; no model or network call). Deliverables declare \
+                 alternative modes in metadata.modes [{pool, duration_hours?, \
+                 estimate?, cost}] (cost unit: metadata.cost_unit, default \"units\"). \
+                 Every crashable deliverable starts in its cheapest mode; then, while the \
+                 makespan (levelled with capacities) misses the target, the critical or \
+                 near-critical deliverable with the least cost slope (Δcost / \
+                 Δduration) moves to a faster mode, kept only when the re-levelled \
+                 makespan shrinks (a crash that saturates a pool is rejected and \
+                 reported). Manual, gate, contract, milestone and child-plan \
+                 deliverables never change. Provide exactly one of graph, plan_id, \
+                 plan (line name) or path, and exactly one of target_hours or \
+                 target_finish (RFC 3339, needs start). Returns {target_hours, met, \
+                 makespan, cost, cost_unit, assignment, curve (time-cost points), \
+                 rejected, edits}; edits feed plan.fork unchanged. A graph that does \
+                 not simulate is INVALID_GRAPH:; malformed modes are INVALID_VALUE:.",
+            ),
+            schema_object(json!({
+                "type": "object",
+                "properties": {
+                    "graph": graph_selector_schema(),
+                    "plan_id": plan_id_schema(),
+                    "plan": { "type": "string", "description": "Plan line name; its selected variant is crashed." },
+                    "project": { "type": "string", "description": "Project of plan; defaults to the discovered root." },
+                    "path": path_schema(),
+                    "target_hours": { "type": "number", "minimum": 0, "description": "Makespan to reach, hours (wall-clock hours from start with calendars)." },
+                    "target_finish": { "type": "string", "format": "date-time", "description": "RFC 3339 finish to reach; requires start." },
+                    "capacities": capacities_schema(),
+                    "resource_key": { "type": "string", "description": "Metadata key naming a deliverable's pool (default \"owner\"); requires capacities." },
+                    "project_buffer_pct": { "type": "number", "minimum": 0, "maximum": 100, "description": "Project buffer percentage (default 25); requires capacities." },
+                    "calendars": schedule_calendar_schema(),
+                    "start": schedule_start_schema(),
+                    "near_critical_hours": { "type": "number", "minimum": 0, "description": "Total float up to which a deliverable may be crashed (default 10% of the CPM makespan)." }
                 },
                 "additionalProperties": false
             })),
@@ -1850,7 +2044,7 @@ impl ReviewJudge {
     }
 }
 
-/// MCP server façade exposing a [`BasicCpmPlanner`] over twenty-eight tools.
+/// MCP server façade exposing a [`BasicCpmPlanner`] over thirty tools.
 #[derive(Clone)]
 pub struct PlanServer {
     planner: Arc<BasicCpmPlanner>,
@@ -1953,6 +2147,39 @@ impl PlanServer {
                 };
             }
         }
+        self
+    }
+
+    /// Set `plan.review`'s judge for `CPM_REVIEW_PROVIDER=typesafe` from
+    /// [`LlmConfig::typesafe_from_env`]'s result: a TypeSafe key builds a
+    /// [`JevJudge`] on TypeSafe's API; no key leaves review unavailable with
+    /// [`crate::llm::TYPESAFE_NO_KEY_REASON`]; a [`ConfigError`] reports its
+    /// key-free reason. Every outcome reports provider `typesafe`, and none
+    /// falls back to OpenRouter.
+    pub fn with_typesafe_config(mut self, config: Result<Option<LlmConfig>, ConfigError>) -> Self {
+        let provider = crate::llm::PROVIDER_TYPESAFE;
+        self.judge = match config {
+            Ok(Some(config)) => {
+                tracing::info!(
+                    model = config.jev_model(),
+                    endpoint = ?config.jev_endpoint_host(),
+                    "plan.review enabled on TypeSafe's API"
+                );
+                ReviewJudge::Model(Arc::new(JevJudge::new(&config)))
+            }
+            Ok(None) => {
+                tracing::info!("no TypeSafe key configured; plan.review is unavailable");
+                ReviewJudge::Unusable {
+                    provider,
+                    reason: crate::llm::TYPESAFE_NO_KEY_REASON.to_string(),
+                }
+            }
+            Err(err) => {
+                let reason = err.review_reason();
+                tracing::warn!(%reason, "TypeSafe configuration unusable; plan.review is unavailable");
+                ReviewJudge::Unusable { provider, reason }
+            }
+        };
         self
     }
 
@@ -2105,7 +2332,7 @@ impl PlanServer {
     fn schedule_calendar(
         &self,
         calendar: Option<Value>,
-        start: Option<DateTime<Utc>>,
+        start: Option<UtcDateTime>,
     ) -> Result<Option<ScheduleCalendar>, McpError> {
         let Some(calendar) = calendar else {
             return Ok(None);
@@ -2181,6 +2408,8 @@ impl PlanServer {
             TOOL_OVERVIEW => self.handle_overview(args).await,
             TOOL_EXPLAIN => self.handle_explain(args).await,
             TOOL_OPTIMIZE => self.handle_optimize(args).await,
+            TOOL_REFRESH_EVIDENCE => self.handle_refresh_evidence(args).await,
+            TOOL_CRASH => self.handle_crash(args).await,
             other => Err(McpError::invalid_params(
                 format!(
                     "Unknown tool '{other}'. Available: {}.",
@@ -2349,7 +2578,22 @@ impl PlanServer {
             .status(&plan_id)
             .await
             .map_err(planner_error_to_mcp)?;
-        to_value(&status)
+        let near = crate::schedule::near_critical(&status.schedule, None);
+        let mut value = to_value(&status)?;
+        value["near_critical"] = to_value(&near)?;
+        // Contract blast radius (#164), present only for plans with contracts.
+        let definition = self
+            .planner
+            .get_plan(&plan_id)
+            .await
+            .map_err(planner_error_to_mcp)?;
+        if let (Some(object), Some(contracts)) = (
+            value.as_object_mut(),
+            crate::lint_rules::contract_summary(&definition.graph),
+        ) {
+            object.insert("contracts".to_string(), to_value(&contracts)?);
+        }
+        Ok(value)
     }
 
     async fn handle_get(&self, args: Value) -> Result<Value, McpError> {
@@ -2371,14 +2615,40 @@ impl PlanServer {
         let plan_id = self
             .resolve_plan_selector(parsed.plan_id, parsed.plan, parsed.active, parsed.project)
             .await?;
-        self.planner
-            .accept(
+        let outcome = self
+            .planner
+            .accept_with_outcome(
                 AcceptRequest::new(plan_id, parsed.deliverable_id, parsed.accepted_by, evidence)
                     .override_lock(parsed.override_lock),
             )
             .await
             .map_err(planner_error_to_mcp)?;
-        to_value(&OkResponse::new())
+        to_value(&AcceptResponse { ok: true, outcome })
+    }
+
+    async fn handle_refresh_evidence(&self, args: Value) -> Result<Value, McpError> {
+        let parsed: RefreshEvidenceArgs = parse_args(args)?;
+        let evidence = parsed
+            .evidence
+            .map(EvidenceArg::into_evidence)
+            .transpose()?;
+        let plan_id = self
+            .resolve_plan_selector(parsed.plan_id, parsed.plan, parsed.active, parsed.project)
+            .await?;
+        let outcome = self
+            .planner
+            .refresh_evidence(crate::plan::RefreshEvidenceRequest {
+                plan_id,
+                deliverable_id: parsed.deliverable_id,
+                caller_id: CallerId(parsed.caller_id),
+                action: parsed.action,
+                evidence,
+                reason: parsed.reason,
+                expected_latest: parsed.expected_latest,
+            })
+            .await
+            .map_err(planner_error_to_mcp)?;
+        to_value(&outcome)
     }
 
     async fn handle_force_release(&self, args: Value) -> Result<Value, McpError> {
@@ -2397,12 +2667,32 @@ impl PlanServer {
     }
 
     async fn handle_lint(&self, args: Value) -> Result<Value, McpError> {
+        if is_project_lint(&args) {
+            return self.handle_project_lint(parse_args(args)?).await;
+        }
         let parsed: GraphOrPlanIdArgs = parse_args(args)?;
         let stored_plan = parsed.plan_id.clone();
         let graph = self
             .resolve_graph(parsed.graph, parsed.plan_id, parsed.path)
             .await?;
-        let mut report = run_blocking(move || Ok(crate::lint::lint(&graph))).await?;
+        let (graph, child_findings) = self.expand_for_lint(graph, stored_plan.as_deref())?;
+        let strict = parsed.strict;
+        let root = self.planner.project_root().map(|r| r.root().to_path_buf());
+        let (mut report, coverage, contracts) = run_blocking(move || {
+            let opts = crate::lint::LintOptions {
+                root: root.as_deref(),
+                strict,
+            };
+            Ok((
+                crate::lint::lint_with(&graph, &opts),
+                crate::lint_rules::edge_ref_coverage(&graph),
+                crate::lint_rules::contract_summary(&graph),
+            ))
+        })
+        .await?;
+        for finding in child_findings {
+            crate::lint::push_finding(&mut report, finding);
+        }
         if let Some(plan_id) = stored_plan {
             let plan_id = PlanId(plan_id);
             let status = self
@@ -2435,7 +2725,19 @@ impl PlanServer {
                 );
             }
         }
-        to_value(&report)
+        // `edge_ref_coverage` is a summary next to the report rather than
+        // one EDGE_NO_ARTIFACT_REF info finding per edge (docs/lint.md).
+        let mut value = to_value(&report)?;
+        if let Some(object) = value.as_object_mut()
+            && coverage.edges > 0
+        {
+            object.insert("edge_ref_coverage".to_string(), to_value(&coverage)?);
+        }
+        // Contract blast radius (#164), present only for plans with contracts.
+        if let (Some(object), Some(contracts)) = (value.as_object_mut(), contracts) {
+            object.insert("contracts".to_string(), to_value(&contracts)?);
+        }
+        Ok(value)
     }
 
     async fn handle_schedule(&self, args: Value) -> Result<Value, McpError> {
@@ -2446,15 +2748,35 @@ impl PlanServer {
             project_buffer_pct: parsed.project_buffer_pct,
         };
         check_schedule_params(&request)?;
+        let near_hours = check_near_critical_hours(parsed.near_critical_hours)?;
         let calendar = self.schedule_calendar(parsed.calendar, parsed.start)?;
+        let stored_plan = parsed.plan_id.clone();
         let graph = self
             .resolve_graph(parsed.graph, parsed.plan_id, None)
             .await?;
-        let schedule = run_blocking(move || {
-            resource_schedule_on_calendar(&graph, &request, calendar.as_ref())
+        let graph = self.expand_for_analysis(graph, stored_plan.as_deref(), Some(&request))?;
+        let (schedule, near, findings) = run_blocking(move || {
+            let schedule = resource_schedule_on_calendar(&graph, &request, calendar.as_ref())?;
+            let cpm = crate::schedule::compute_cpm(&graph)?;
+            let rows = crate::schedule::schedule_rows(&graph, &cpm);
+            let findings = crate::lint_rules::caravan_schedule_findings(&graph, &schedule);
+            Ok((
+                schedule,
+                crate::schedule::near_critical(&rows, near_hours),
+                findings,
+            ))
         })
         .await?;
-        to_value(&schedule)
+        let mut value = to_value(&schedule)?;
+        value["near_critical"] = to_value(&near)?;
+        // FAN_IN_CARAVAN point 3 (#163) is a capacity effect, so it is
+        // reported here; the key is present only with a finding.
+        if let Some(object) = value.as_object_mut()
+            && !findings.is_empty()
+        {
+            object.insert("findings".to_string(), to_value(&findings)?);
+        }
+        Ok(value)
     }
 
     async fn handle_simulate(&self, args: Value) -> Result<Value, McpError> {
@@ -2471,9 +2793,12 @@ impl PlanServer {
                 .map_err(|reason| McpError::invalid_params(reason, None))?;
         }
         let calendar = self.schedule_calendar(parsed.calendar, parsed.start)?;
+        let stored_plan = parsed.plan_id.clone();
         let graph = self
             .resolve_graph(parsed.graph, parsed.plan_id, parsed.path)
             .await?;
+        let graph =
+            self.expand_for_analysis(graph, stored_plan.as_deref(), request.schedule.as_ref())?;
         let result = run_blocking(move || {
             crate::simulate::simulate_on_calendar(&graph, &request, calendar.as_ref())
         })
@@ -2826,6 +3151,94 @@ impl PlanServer {
         to_value(&report)
     }
 
+    /// `plan.crash`: offline and deterministic (#162). Params are checked
+    /// first (`invalid_params`); a graph that does not simulate is
+    /// `INVALID_GRAPH`, as from `plan.simulate`.
+    async fn handle_crash(&self, args: Value) -> Result<Value, McpError> {
+        let parsed: CrashToolArgs = parse_args(args)?;
+        let target_hours = match (parsed.target_hours, parsed.target_finish) {
+            (Some(hours), None) => hours,
+            (None, Some(finish)) => {
+                let Some(start) = parsed.start else {
+                    return Err(McpError::invalid_params(
+                        "target_finish requires start",
+                        None,
+                    ));
+                };
+                (finish - start).as_millis() as f32 / 3_600_000.0
+            }
+            _ => {
+                return Err(McpError::invalid_params(
+                    "provide exactly one of target_hours or target_finish",
+                    None,
+                ));
+            }
+        };
+        if !target_hours.is_finite() || target_hours < 0.0 {
+            return Err(McpError::invalid_params(
+                "the target must be finite and not before start",
+                None,
+            ));
+        }
+        if parsed
+            .near_critical_hours
+            .is_some_and(|n| !n.is_finite() || n < 0.0)
+        {
+            return Err(McpError::invalid_params(
+                "near_critical_hours must be finite and >= 0",
+                None,
+            ));
+        }
+        let schedule = leveling_request(
+            parsed.capacities,
+            parsed.resource_key,
+            parsed.project_buffer_pct,
+        )?;
+        if parsed.calendars.is_some() && schedule.is_none() {
+            return Err(McpError::invalid_params(
+                "calendars require capacities",
+                None,
+            ));
+        }
+        let calendar = self.schedule_calendar(parsed.calendars, parsed.start)?;
+        let graph = match parsed.plan {
+            Some(name) => {
+                if parsed.graph.is_some() || parsed.plan_id.is_some() || parsed.path.is_some() {
+                    return Err(McpError::invalid_params(
+                        "provide exactly one of graph, plan_id, plan, or path",
+                        None,
+                    ));
+                }
+                let plan_id = self
+                    .resolve_plan_selector(None, Some(name), false, parsed.project)
+                    .await?;
+                self.planner
+                    .get_plan(&plan_id)
+                    .await
+                    .map_err(planner_error_to_mcp)?
+                    .graph
+            }
+            None if parsed.project.is_some() => {
+                return Err(McpError::invalid_params(
+                    "project applies only to plan",
+                    None,
+                ));
+            }
+            None => {
+                self.resolve_graph(parsed.graph, parsed.plan_id, parsed.path)
+                    .await?
+            }
+        };
+        let request = crate::crash::CrashRequest {
+            target_hours,
+            schedule,
+            near_critical_hours: parsed.near_critical_hours,
+        };
+        let report =
+            run_blocking(move || crate::crash::crash(&graph, &request, calendar.as_ref())).await?;
+        to_value(&report)
+    }
+
     /// `plan.review`. Params are range-checked first (`invalid_params`).
     /// At most [`MAX_CONCURRENT_REVIEWS`] run at once (later calls wait).
     /// The whole review runs on the blocking pool, with the runtime handle
@@ -3050,6 +3463,27 @@ fn check_schedule_params(request: &ScheduleRequest) -> Result<(), McpError> {
         .map_err(|reason| McpError::invalid_params(reason, None))
 }
 
+/// `plan.schedule`'s `near_critical_hours` must be finite and `>= 0`
+/// (`invalid_params`).
+fn check_near_critical_hours(hours: Option<f32>) -> Result<Option<f32>, McpError> {
+    match hours {
+        Some(h) if !h.is_finite() || h < 0.0 => Err(McpError::invalid_params(
+            format!("near_critical_hours must be finite and >= 0; got {h}"),
+            None,
+        )),
+        other => Ok(other),
+    }
+}
+
+/// `near_critical_hours` of `plan.schedule` (#161).
+fn near_critical_hours_schema() -> Value {
+    json!({
+        "type": "number",
+        "minimum": 0,
+        "description": "Near-critical threshold in hours: near_critical lists deliverables with 0 < CPM total float <= this (default 10% of the CPM makespan)."
+    })
+}
+
 /// `plan.compare` rejects any weight that is not finite and `>= 0`.
 fn check_compare_weights(weights: &CompareWeights) -> Result<(), McpError> {
     let criteria = [
@@ -3122,8 +3556,7 @@ impl ServerHandler for PlanServer {
             Implementation::new(self.server_name.clone(), self.server_version.clone());
         server_info.title = Some("cpm-planner".to_string());
         server_info.description = Some(
-            "MCP server exposing the open-source Praxec CPM planner via twenty-eight tools."
-                .to_string(),
+            "MCP server exposing the open-source Praxec CPM planner via thirty tools.".to_string(),
         );
 
         let mut info = InitializeResult::default();
@@ -3224,10 +3657,10 @@ fn planner_error_to_mcp(err: PlannerError) -> McpError {
 fn instructions() -> &'static str {
     r#"This is the cpm-planner MCP server — the open-source CPM planner.
 
-Tools (twenty-eight total, all in the `plan` namespace):
+Tools (thirty total, all in the `plan` namespace):
   Selectors (plan.status, plan.get, plan.ev, plan.snapshot, plan.baseline,
   plan.overview, plan.explain, plan.acquire_cohort, plan.heartbeat,
-  plan.mark_status, plan.accept and
+  plan.mark_status, plan.accept, plan.refresh_evidence and
   plan.force_release): pass exactly one of plan_id, plan (a plan line name,
   resolved to its selected variant) or active: true (the project's single line
   that is unarchived and whose selected variant is unarchived and not complete).
@@ -3252,7 +3685,7 @@ Tools (twenty-eight total, all in the `plan` namespace):
   plan.heartbeat       — refresh a held lock's TTL
   plan.mark_status     — set a deliverable's status (Complete/Failed releases the lock); lockless Complete/Ready/InProgress requires complete prerequisites (PREREQUISITES_INCOMPLETE) and is audited; a lockless InProgress persists across restarts and is not leasable until handed back with a lockless Ready (plan.force_release does not affect it)
                         optional earned-value progress: earned_pct (integer 0..100, only with in_progress; accepted and ignored with complete), actual_effort_hours (total so far, finite 0..1000000; replaces leased hours as actual cost), evidence (a note of <= 2048 chars, or an evidence record {schema_version: 1, scope, summary, ref?, party?, identity?}; appended to the deliverable's list, at most 100 entries); violations are INVALID_ACTUALS, a malformed record is INVALID_EVIDENCE, a record whose scope may not close the deliverable is EVIDENCE_SCOPE_MISMATCH, closing a deliverable with a declared metadata.evidence_scope without a matching record is EVIDENCE_REQUIRED, and a gate record that does not match its metadata.candidate's identity is EVIDENCE_STALE. plan.select copies the actuals of every deliverable whose Complete status it carries (leased hours add up; the carried deliverable's reported earned_pct and hours win; the newest 100 evidence entries are kept). Every lease that ends (complete, failed, force_release, expiry, accept override, forced revise/select/archive) adds its hours (up to expiry for a lapsed lease) to the deliverable's leased hours; a mark to in_progress or complete is execution-starting: in auto mode it takes the plan's first baseline (reported as baseline_taken) if none exists, in refuse mode it is BASELINE_REQUIRED
-  plan.status          — read-only snapshot ([id, status, attempt_count, failure_count, lapse_count] rows, critical_path (one real chain, always __start__ to __finish__), critical_ids, per-deliverable schedule (es/ef/ls/lf/float, hours; synthetic __start__/__finish__ endpoint rows have synthetic=true and critical=true; critical_ids lists only real deliverables), the ready set in float-ascending order (smallest float first, then smallest latest start, then id; acquire_cohort still leases by longest remaining tail), plan_complete, milestones (one row per `milestone: true` deliverable, or metadata.milestone == true: id, critical_path from __start__ to it, hours = its earliest finish, complete), held locks, baseline (the latest {baseline_number, as_of, schedule}, or null before the first), threads (one row per metadata.thread: holder, affine_caller, next_ready, completed, total; omitted for a plan without threads); for a named variant also name, variant, selected, archived and active_plan (the project's single active line's name when the variant is archived; archived and active_plan are null for an unnamed plan), and definition_drift). __start__ and __finish__ are reserved deliverable ids (INVALID_GRAPH)
+  plan.status          — read-only snapshot ([id, status, attempt_count, failure_count, lapse_count] rows, critical_path (one real chain, always __start__ to __finish__), critical_ids, per-deliverable schedule (es/ef/ls/lf/float, free_float/independent_float/interfering_float, hours; synthetic __start__/__finish__ endpoint rows have synthetic=true and critical=true; critical_ids lists only real deliverables), near_critical ([{id, total_float}] with 0 < total float <= 10% of the CPM makespan), the ready set in float-ascending order (smallest float first, then smallest latest start, then id; acquire_cohort still leases by longest remaining tail), plan_complete, milestones (one row per `milestone: true` deliverable, or metadata.milestone == true: id, critical_path from __start__ to it, hours = its earliest finish, complete), held locks, baseline (the latest {baseline_number, as_of, schedule}, or null before the first), threads (one row per metadata.thread: holder, affine_caller, next_ready, completed, total; omitted for a plan without threads); for a named variant also name, variant, selected, archived and active_plan (the project's single active line's name when the variant is archived; archived and active_plan are null for an unnamed plan), and definition_drift). __start__ and __finish__ are reserved deliverable ids (INVALID_GRAPH)
                         definition_drift: null when unknown (no root for the variant's project, no tracked file, file missing/unreadable/over 8 MiB); false when the file matches the last synced/exported bytes or its graph equals the head graph (re-formatting is not drift); true when the file's graph differs from the head or does not parse — so after an inline revise it is true until plan.export or plan.sync {path}
   plan.get             — return the submitted PlanGraph (deliverables, estimates, files, metadata) for a plan_id, plan or active selector
   plan.force_release   — operator escape hatch; emits audit event with `reason`; optional reset_counters:true also clears lapse/failure counters and revives a circuit-broken deliverable
@@ -3276,7 +3709,9 @@ Tools (twenty-eight total, all in the `plan` namespace):
   plan.review          — optional AI review (read-only; graph, plan_id or path; optional capacities/resource_key/project_buffer_pct, max_questions 1..64, default 64, and scope full or critical_path): lint always runs and lint errors return status invalid_graph with no judge call; otherwise ONE batched call to Jev (TypeSafe's calibrated-judgment model, via OpenRouter) scores likely false dependencies, missing dependencies, split and interface-split candidates, crash options, wave merges and merge candidates. Probabilities are advisory, not facts. proposals are plan.fork edit lists, each verified by simulate (lints clean, shortens the makespan) and ranked by hours_saved / max(cost, 1). CPM_REVIEW_PROVIDER=command delegates the judgment to the CPM_REVIEW_COMMAND adapter, with no fallback. Without an OpenRouter key, or with an unusable LLM setting, status is review_unavailable with a reason, plus lint; a provider failure is review_unavailable with "<class>: <message>". Every review reports provider (direct, command or disabled), also when no judge was asked. The plan graph is sent to OpenRouter
   plan.overview        — read-only, deterministic one-call snapshot at as_of (default now) joining plan.status, plan.get and plan.ev with each deliverable's evidence status: counts, EV headline, critical path with remaining hours, milestones, ready work (action acquire/accept/operator, file_conflicts), blocked work (class and root blockers), leases, attention and stale evidence; detail brief|full, limit 1..1000, filter {owner, milestone}, evidence_target (an identity, INVALID_EVIDENCE when malformed), format json (default) or markdown ({format, markdown})
   plan.explain         — read-only, deterministic: for deliverable_id, why it is not moving (state, blocker class, root blockers, driving chain) and what completing it unlocks (unlocks, milestones fed with slack, critical_path_impact); always next_work in classes ready_critical, ready_slack, blocked_dependency, blocked_manual, blocked_external, blocked_gate, file_conflicting; as_of, limit 1..1000 (default 10), format json or markdown
-  plan.optimize        — offline, deterministic optimization (graph, plan_id or path; optional capacities/resource_key/project_buffer_pct and max_proposals, default 32): proposes plan.fork edit lists (merge, false_dependency, parallel_cohort, gate_consolidation, gate_bypass), each checked by lint, schedule and simulate, preserving acceptance criteria, gates, milestones, approvals, contracts and owned files, never lengthening the makespan or adding effort, ranked by score, with rejected candidates and their reasons; no model or network call; INVALID_GRAPH when the graph does not simulate
+  plan.refresh_evidence — append-only evidence lifecycle of a Complete deliverable (no lease, no reopen, no definition change): action refresh records re-verified evidence (a record, checked like a closing record), action invalidate withdraws the newest so gates naming it as metadata.candidate refuse to close until a refresh; the same refresh or invalidation again is a no-op (changed: false); expected_latest is a compare-and-set on the newest identity digest ("none" for none, else EVIDENCE_CONFLICT); returns changed, evidence_recorded, previous_identity, latest_identity, status, stale_consumers and next_action
+  plan.optimize        — offline, deterministic optimization (graph, plan_id or path; optional capacities/resource_key/project_buffer_pct and max_proposals, default 32): proposes plan.fork edit lists (merge, false_dependency, parallel_cohort, gate_consolidation, gate_bypass, relationship_type, fan_in_union, pool_route; never a cyclic one), each checked by lint, schedule and simulate, preserving acceptance criteria, gates, milestones, approvals, contracts and owned files, never lengthening the makespan or adding effort, ranked by score, with rejected candidates and their reasons; no model or network call; INVALID_GRAPH when the graph does not simulate
+  plan.crash           — offline, deterministic least-cost crashing (graph, plan_id, plan or path; target_hours or target_finish with start; optional capacities/resource_key/project_buffer_pct, calendars, start, near_critical_hours): deliverables with metadata.modes [{pool, duration_hours?, estimate?, cost}] start in their cheapest mode, then the critical or near-critical one with the least cost slope moves to a faster mode while the re-levelled makespan shrinks, until the target is met; returns met, makespan, cost, cost_unit, assignment, the time-cost curve, rejected steps and plan.fork edits; manual, gate, contract, milestone and child-plan deliverables never change
   plan.submit with a `name` (optional `project`/`variant`, variant defaults to "main") registers a named variant instead of an unnamed plan
   plan.lint, plan.simulate, plan.optimize and plan.review take exactly one of an inline graph, a stored plan_id, or a plan-file path; plan.schedule takes graph or plan_id; plan.schedule and plan.simulate reject what plan.submit rejects, and plan.lint reports it as findings
 
@@ -3317,7 +3752,7 @@ AMBIGUOUS_ACTIVE_PLAN, DELIVERABLE_NOT_FOUND, LAPSE_LIMIT,
 PREREQUISITES_INCOMPLETE, INVALID_GRAPH,
 INVALID_CAPACITIES, VARIANT_NOT_SELECTED, ARCHIVE_REFUSED, INVALID_PATH,
 INVALID_ACTUALS, INVALID_VALUE, INVALID_EVIDENCE, EVIDENCE_SCOPE_MISMATCH,
-EVIDENCE_REQUIRED, EVIDENCE_STALE, BASELINE_REQUIRED, NOT_BASELINED,
+EVIDENCE_REQUIRED, EVIDENCE_STALE, EVIDENCE_CONFLICT, BASELINE_REQUIRED, NOT_BASELINED,
 BACKEND_ERROR. AFFINITY_HOLD is an acquire_cohort blocked code, not an error.
 
 DeliverableStatus is internally tagged on `status`:
@@ -3349,4 +3784,247 @@ metadata.kind = "manual" or "gate" are never leased. With `ids`, each requested 
 that is not leased appears in `blocked` with code MANUAL, NOT_READY,
 LOCKED, LAPSE_LIMIT, FILE_CONFLICT, AFFINITY_HOLD or MAX_COUNT.
 "#
+}
+
+// ── Plan-of-plans (#154): child plan nodes and project-mode lint ─────────────
+
+/// `plan.lint` in project mode: `project: true` and/or `lines`, with an
+/// optional `project_key`; never with a graph selector.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectLintArgs {
+    #[serde(default)]
+    project: bool,
+    #[serde(default)]
+    lines: Option<Vec<String>>,
+    #[serde(default)]
+    project_key: Option<String>,
+    #[serde(default)]
+    strict: bool,
+}
+
+/// Whether `plan.lint` arguments ask for project mode.
+fn is_project_lint(args: &Value) -> bool {
+    ["project", "lines", "project_key"]
+        .iter()
+        .any(|k| args.get(k).is_some())
+}
+
+impl PlanServer {
+    /// The project child lines resolve in: the stored plan's own project,
+    /// else the discovered root's.
+    fn child_project(
+        &self,
+        plan_id: Option<&str>,
+    ) -> Result<(Option<String>, Option<String>), McpError> {
+        if let Some(plan_id) = plan_id
+            && let Some((project, line)) = self
+                .planner
+                .plan_line(&PlanId(plan_id.to_string()))
+                .map_err(planner_error_to_mcp)?
+        {
+            return Ok((Some(project), Some(line)));
+        }
+        Ok((
+            self.planner.project_root().map(ProjectRoot::project_key),
+            None,
+        ))
+    }
+
+    /// One child line: the selected variant in the store, else the plan
+    /// file `.cpm-planner/plans/<line>/main.json` (progress unknown).
+    fn load_child_line(
+        &self,
+        project: Option<&str>,
+        line: &str,
+    ) -> Result<Option<crate::child_plans::ChildPlan>, PlannerError> {
+        if let Some(project) = project
+            && let Some((_, child)) = self.planner.child_plan(project, line)?
+        {
+            return Ok(Some(child));
+        }
+        let Some(root) = self.planner.project_root() else {
+            return Ok(None);
+        };
+        let Ok(file) = root.plan_file(line, "main") else {
+            return Ok(None);
+        };
+        if !root.root().join(&file.rel_path).is_file() {
+            return Ok(None);
+        }
+        let (graph, _) = root.read_graph(&file)?;
+        Ok(Some(crate::child_plans::ChildPlan {
+            graph,
+            complete: std::collections::HashSet::new(),
+        }))
+    }
+
+    /// Expand `graph`'s child nodes (a no-op without any).
+    fn expand_children(
+        &self,
+        graph: PlanGraph,
+        plan_id: Option<&str>,
+        schedule: Option<&ScheduleRequest>,
+    ) -> Result<crate::child_plans::Expansion, McpError> {
+        if !graph
+            .deliverables
+            .iter()
+            .any(crate::child_plans::is_child_node)
+        {
+            return Ok(crate::child_plans::Expansion {
+                graph,
+                children: Vec::new(),
+                issues: Vec::new(),
+            });
+        }
+        let (project, root_line) = self.child_project(plan_id)?;
+        let mut loaded: std::collections::HashMap<String, crate::child_plans::ChildPlan> =
+            std::collections::HashMap::new();
+        let mut missing: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut queue = crate::child_plans::child_lines(&graph);
+        while let Some(line) = queue.pop() {
+            if loaded.contains_key(&line) || missing.contains(&line) {
+                continue;
+            }
+            match self
+                .load_child_line(project.as_deref(), &line)
+                .map_err(planner_error_to_mcp)?
+            {
+                Some(child) => {
+                    queue.extend(crate::child_plans::child_lines(&child.graph));
+                    loaded.insert(line, child);
+                }
+                None => {
+                    missing.insert(line);
+                }
+            }
+        }
+        Ok(crate::child_plans::expand(
+            &graph,
+            root_line.as_deref(),
+            schedule,
+            |line| loaded.get(line).cloned(),
+        ))
+    }
+
+    /// `plan.lint`: the expanded graph plus the child-plan findings.
+    fn expand_for_lint(
+        &self,
+        graph: PlanGraph,
+        plan_id: Option<&str>,
+    ) -> Result<(PlanGraph, Vec<LintFinding>), McpError> {
+        let mut findings = crate::child_plans::parent_edge_findings(&graph);
+        let expansion = self.expand_children(graph, plan_id, None)?;
+        findings.extend(expansion.issues.iter().map(|i| i.finding()));
+        Ok((expansion.graph, findings))
+    }
+
+    /// `plan.schedule` / `plan.simulate`: the expanded graph; a child that
+    /// cannot be expanded is `INVALID_GRAPH`.
+    fn expand_for_analysis(
+        &self,
+        graph: PlanGraph,
+        plan_id: Option<&str>,
+        schedule: Option<&ScheduleRequest>,
+    ) -> Result<PlanGraph, McpError> {
+        let expansion = self.expand_children(graph, plan_id, schedule)?;
+        match expansion.issues.first() {
+            Some(issue) => Err(planner_error_to_mcp(issue.error())),
+            None => Ok(expansion.graph),
+        }
+    }
+
+    /// `plan.lint` in project mode.
+    async fn handle_project_lint(&self, args: ProjectLintArgs) -> Result<Value, McpError> {
+        if !args.project && args.lines.is_none() {
+            return Err(McpError::invalid_params(
+                "project mode needs project: true or lines",
+                None,
+            ));
+        }
+        let project = self.selector_project(args.project_key)?;
+        let mut all: Vec<crate::project_lint::ProjectLine> = Vec::new();
+        let summaries = self
+            .planner
+            .list_plans(&project, false)
+            .await
+            .map_err(planner_error_to_mcp)?;
+        for summary in summaries {
+            let Some(selected) = summary.variants.iter().find(|v| v.selected) else {
+                continue;
+            };
+            let plan_id = selected.plan_id.clone();
+            let graph = self
+                .planner
+                .get_plan(&plan_id)
+                .await
+                .map_err(planner_error_to_mcp)?
+                .graph;
+            let statuses = self
+                .planner
+                .status(&plan_id)
+                .await
+                .map_err(planner_error_to_mcp)?
+                .deliverables
+                .into_iter()
+                .map(|(id, status, ..)| (id, status))
+                .collect();
+            all.push(crate::project_lint::ProjectLine {
+                line: summary.name,
+                variant: selected.variant.clone(),
+                plan_id: Some(plan_id.0),
+                graph,
+                statuses: Some(statuses),
+            });
+        }
+        if let Some(root) = self.planner.project_root()
+            && root.project_key() == project
+        {
+            for file in root.list_plan_files().map_err(planner_error_to_mcp)? {
+                if file.variant != "main" || all.iter().any(|l| l.line == file.name) {
+                    continue;
+                }
+                let (graph, _) = root.read_graph(&file).map_err(planner_error_to_mcp)?;
+                all.push(crate::project_lint::ProjectLine {
+                    line: file.name,
+                    variant: file.variant,
+                    plan_id: None,
+                    graph,
+                    statuses: None,
+                });
+            }
+        }
+        if let Some(lines) = &args.lines {
+            let unknown: Vec<&str> = lines
+                .iter()
+                .filter(|l| !all.iter().any(|p| &p.line == *l))
+                .map(String::as_str)
+                .collect();
+            if !unknown.is_empty() {
+                return Err(McpError::invalid_params(
+                    format!(
+                        "unknown plan line(s) in project '{project}': {}",
+                        unknown.join(", ")
+                    ),
+                    None,
+                ));
+            }
+        }
+        let focus = args.lines;
+        let strict = args.strict;
+        let root = self.planner.project_root().map(|r| r.root().to_path_buf());
+        let report = run_blocking(move || {
+            let opts = crate::lint::LintOptions {
+                root: root.as_deref(),
+                strict,
+            };
+            Ok(crate::project_lint::lint_project_with(
+                &all,
+                focus.as_deref(),
+                &opts,
+            ))
+        })
+        .await?;
+        to_value(&report)
+    }
 }

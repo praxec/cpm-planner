@@ -131,6 +131,7 @@
 // old paths so `cpm_planner::schedule::compute_cpm` and friends keep working;
 // `plan` re-exports the core graph model and adds the execution types.
 pub(crate) use cpm_planner_core::graph;
+pub use cpm_planner_core::time;
 pub use cpm_planner_core::{
     algorithm, calendar, drag, earned_value, estimator, monte_carlo, network_health,
     resource_schedule, risk, schedule, task, validate,
@@ -146,6 +147,7 @@ pub mod explain;
 #[cfg(test)]
 mod lease_hours_tests;
 pub mod lint;
+pub mod lint_rules;
 pub mod llm;
 mod locks;
 #[cfg(test)]
@@ -168,6 +170,9 @@ pub mod simulate;
 pub mod skills;
 pub mod waves;
 
+// Least-cost crashing across executor pools (`plan.crash`, #162).
+pub mod crash;
+
 pub use algorithm::CpmAlgorithm;
 pub use drag::{DragResult, diameter};
 pub use estimator::{EffortEstimator, EstimationConfig};
@@ -187,3 +192,7 @@ pub use server::{
     TOOL_HEARTBEAT, TOOL_MARK_STATUS, TOOL_REVIEW, TOOL_STATUS, TOOL_SUBMIT, plan_tool_definitions,
 };
 pub use task::{Bottleneck, CriticalPathResult, Task, TaskBatch, TaskKind, TaskStatus};
+
+// Plan-of-plans (#154): child plan nodes and project-mode lint.
+pub mod child_plans;
+pub mod project_lint;

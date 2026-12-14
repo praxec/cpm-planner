@@ -86,6 +86,11 @@ plan.export {"plan_id": "<plan_id>"}
 
 - Check `critical_path` and `milestones` again (`cpm-plan` section 4); level again with
   `plan.schedule` if capacity matters.
+- Vet every active line again ([checklist](../deliverable-cpm/SKILL.md#vet-before-you-lint)).
+  Mark a deliverable that says another line is merged complete only from that line's merge evidence.
+- Never unblock a stalled lane with an edge to a later lane that owns a shared file it needs: give
+  the row to the contract (an append claim) and revise the contract. A failed gate gets a new
+  `fix-wave-N` → `integration-wave-N+1` round, never an edge back.
 - Adding work to a wave whose gate already passed invalidates that evidence: make the gate consume
   it and run the gate again. Re-optimising remaining work must not touch leased or complete work.
 - If scope changed, re-baseline with a reason: `plan.baseline {plan_id, reason}` (`cpm-ev`).

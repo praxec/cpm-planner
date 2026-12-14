@@ -7,7 +7,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use cpm_planner::affinity::{thread_token_error, thread_token_problem};
 use cpm_planner::audit::NullAuditSink;
 use cpm_planner::plan::{
@@ -15,6 +14,7 @@ use cpm_planner::plan::{
     MarkStatusRequest, PlanGraph, PlanId, ReviseRequest,
 };
 use cpm_planner::ports::Planner;
+use cpm_planner::time::{SignedDuration, UtcDateTime};
 use cpm_planner::{BasicCpmPlanner, SqlitePlanStore};
 use serde_json::{Value, json};
 
@@ -58,20 +58,18 @@ fn caller(id: &str) -> CallerId {
 }
 
 #[derive(Clone)]
-struct Clock(Arc<Mutex<DateTime<Utc>>>);
+struct Clock(Arc<Mutex<UtcDateTime>>);
 
 impl Clock {
     fn new() -> Self {
         Self(Arc::new(Mutex::new(
-            DateTime::parse_from_rfc3339("2026-11-10T12:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            "2026-11-10T12:00:00Z".parse::<UtcDateTime>().unwrap(),
         )))
     }
 
     fn advance(&self, seconds: i64) {
         let mut now = self.0.lock().unwrap();
-        *now += chrono::Duration::seconds(seconds);
+        *now += SignedDuration::from_secs(seconds);
     }
 
     fn planner(&self) -> BasicCpmPlanner {

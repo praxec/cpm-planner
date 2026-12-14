@@ -7,11 +7,11 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use cpm_planner::audit::NullAuditSink;
 use cpm_planner::explain::ExplainRequest;
 use cpm_planner::overview::{Detail, OverviewRequest};
 use cpm_planner::plan::{PlanId, PlanRef};
+use cpm_planner::time::UtcDateTime;
 use cpm_planner::{BasicCpmPlanner, PlanServer, SqlitePlanStore};
 use rmcp::model::{CallToolRequestParams, ErrorCode, JsonObject};
 use serde_json::{Value, json};
@@ -19,10 +19,8 @@ use serde_json::{Value, json};
 const AS_OF: &str = "2030-01-01T00:00:00Z";
 const CLOCK: &str = "2031-06-01T08:00:00Z";
 
-fn instant(text: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(text)
-        .expect("rfc3339")
-        .with_timezone(&Utc)
+fn instant(text: &str) -> UtcDateTime {
+    text.parse::<UtcDateTime>().expect("rfc3339")
 }
 
 /// A planner whose clock is fixed at [`CLOCK`].

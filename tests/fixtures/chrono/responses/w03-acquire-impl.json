@@ -1,0 +1,31 @@
+{
+  "plan_id": "plan_FIXTURE",
+  "deliverables": [
+    {
+      "id": "impl",
+      "owned_files": [
+        "src/lib.rs"
+      ],
+      "prerequisites": [],
+      "estimated_effort_hours": 2.0,
+      "metadata": {
+        "thread": "core",
+        "owner": "agent"
+      }
+    }
+  ],
+  "locks": [
+    {
+      "plan_id": "plan_FIXTURE",
+      "deliverable_id": "impl",
+      "caller_id": "w1",
+      "acquired_at": "2026-03-02T09:00:01.500Z",
+      "expires_at": "2026-03-02T10:00:01.500Z"
+    }
+  ],
+  "blocked": [],
+  "shared_paths": [],
+  "exhausted": false,
+  "blocked_count": 0,
+  "needs_operator": false
+}

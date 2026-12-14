@@ -1,0 +1,89 @@
+{
+  "schema": "cpm-planner/explain/v1",
+  "as_of": "2026-03-02T13:00:00.000123Z",
+  "plan": {
+    "plan_id": "plan_b9c94da1cb7a4fee90f747795d8a91bd",
+    "name": "chrono",
+    "variant": "main",
+    "revision": 2
+  },
+  "next_work": {
+    "ready_critical": {
+      "total": 1,
+      "omitted": 0,
+      "items": [
+        {
+          "id": "docs",
+          "title": "docs",
+          "status": "ready",
+          "kind": "work",
+          "owner": "agent",
+          "float": 0.0,
+          "action": "acquire"
+        }
+      ]
+    },
+    "ready_slack": {
+      "total": 2,
+      "omitted": 0,
+      "items": [
+        {
+          "id": "polish",
+          "title": "polish",
+          "status": "ready",
+          "kind": "work",
+          "owner": "agent",
+          "float": 0.5,
+          "action": "acquire"
+        },
+        {
+          "id": "signoff",
+          "title": "signoff",
+          "status": "ready",
+          "kind": "manual",
+          "owner": "owner",
+          "float": 3.5,
+          "action": "accept"
+        }
+      ]
+    },
+    "blocked_dependency": {
+      "total": 1,
+      "omitted": 0,
+      "items": [
+        {
+          "id": "notes",
+          "title": "notes",
+          "status": "pending",
+          "kind": "work",
+          "owner": "agent",
+          "float": 0.0,
+          "blocked_by": {
+            "id": "docs",
+            "title": "docs"
+          }
+        }
+      ]
+    },
+    "blocked_manual": {
+      "total": 0,
+      "omitted": 0,
+      "items": []
+    },
+    "blocked_external": {
+      "total": 0,
+      "omitted": 0,
+      "items": []
+    },
+    "blocked_gate": {
+      "total": 0,
+      "omitted": 0,
+      "items": []
+    },
+    "file_conflicting": {
+      "total": 0,
+      "omitted": 0,
+      "items": []
+    }
+  }
+}

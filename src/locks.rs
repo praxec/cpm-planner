@@ -21,7 +21,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::plan::{DeliverableStatus, FileMode, LockInfo, OwnedFile, PlanGraph};
-use chrono::{DateTime, Utc};
+use crate::time::UtcDateTime;
 
 use crate::task::CriticalPathResult;
 
@@ -103,7 +103,7 @@ pub(crate) struct PlanState {
 
     /// Latest time recorded in `leased_hours` or `reported_actuals`; stored
     /// as the actuals rows' `updated_at_us`.
-    pub(crate) actuals_updated_at: Option<DateTime<Utc>>,
+    pub(crate) actuals_updated_at: Option<UtcDateTime>,
 }
 
 /// Earned-value deltas taken from a [`PlanState`] by
@@ -112,7 +112,7 @@ pub(crate) struct ActualsDeltas {
     pub(crate) leased_hours: HashMap<String, f32>,
     pub(crate) reported: HashMap<String, crate::ev_store::ReportedActuals>,
     /// `None` exactly when both maps are empty.
-    pub(crate) at: Option<DateTime<Utc>>,
+    pub(crate) at: Option<UtcDateTime>,
 }
 
 /// Who holds a locked path.
@@ -199,21 +199,20 @@ pub(crate) fn release_file_claims(
 }
 
 /// Hours from `start` to `end`; 0 when `end` is earlier.
-pub(crate) fn hours_between(start: DateTime<Utc>, end: DateTime<Utc>) -> f32 {
-    let micros = (end - start).num_microseconds().unwrap_or(i64::MAX);
+pub(crate) fn hours_between(start: UtcDateTime, end: UtcDateTime) -> f32 {
+    let micros = i64::try_from((end - start).as_micros()).unwrap_or(i64::MAX);
     (micros.max(0) as f64 / 3_600_000_000.0) as f32
 }
 
-/// The single re-derivation rule: `Ready` if every prerequisite of `d` is
-/// `Complete` in `statuses`, else `Pending`. Used by the in-memory reaper, the
-/// startup reaper in the store, and plan revision.
+/// The single re-derivation rule: `Ready` if every start prerequisite of
+/// `d` is met in `statuses` (`fs` Complete, `ss` started; #160), else
+/// `Pending`. Used by the in-memory reaper, the startup reaper in the store,
+/// and plan revision.
 pub(crate) fn rederive_status(
     d: &crate::plan::Deliverable,
     statuses: &HashMap<String, DeliverableStatus>,
 ) -> DeliverableStatus {
-    if crate::graph::prerequisite_ids(d)
-        .all(|p| statuses.get(p) == Some(&DeliverableStatus::Complete))
-    {
+    if crate::graph::unmet_prerequisites(d, statuses, false).is_empty() {
         DeliverableStatus::Ready
     } else {
         DeliverableStatus::Pending
@@ -253,7 +252,7 @@ impl PlanState {
         }
     }
 
-    fn touch_actuals(&mut self, at: DateTime<Utc>) {
+    fn touch_actuals(&mut self, at: UtcDateTime) {
         self.actuals_updated_at = Some(self.actuals_updated_at.map_or(at, |t| t.max(at)));
     }
 
@@ -263,7 +262,7 @@ impl PlanState {
         &mut self,
         deliverable_id: &str,
         report: crate::ev_store::ReportedActuals,
-        at: DateTime<Utc>,
+        at: UtcDateTime,
     ) {
         if report == crate::ev_store::ReportedActuals::default() {
             return;
@@ -275,7 +274,7 @@ impl PlanState {
 
     /// Credit `lock`'s holder with the hours from acquisition to `end`
     /// (never negative) as leased time for earned value.
-    pub(crate) fn record_lease_end(&mut self, lock: &LockInfo, end: DateTime<Utc>) {
+    pub(crate) fn record_lease_end(&mut self, lock: &LockInfo, end: UtcDateTime) {
         *self
             .leased_hours
             .entry(lock.deliverable_id.clone())
@@ -286,11 +285,7 @@ impl PlanState {
     /// End `deliverable_id`'s lease at `end`: drop the lock and its file
     /// claims and record the leased hours. The status is left to the caller.
     /// Returns the ended lock, or `None` when none was held.
-    pub(crate) fn end_lease(
-        &mut self,
-        deliverable_id: &str,
-        end: DateTime<Utc>,
-    ) -> Option<LockInfo> {
+    pub(crate) fn end_lease(&mut self, deliverable_id: &str, end: UtcDateTime) -> Option<LockInfo> {
         let lock = self.locks.remove(deliverable_id)?;
         if let Some(d) = self
             .graph
@@ -351,7 +346,7 @@ impl PlanState {
     /// infinitely-crashing environment from re-leasing forever.
     ///
     /// Each reaped lease is credited with its hours up to `expires_at`.
-    pub(crate) fn reap_expired(&mut self, now: DateTime<Utc>) -> Vec<LockInfo> {
+    pub(crate) fn reap_expired(&mut self, now: UtcDateTime) -> Vec<LockInfo> {
         let expired_ids: Vec<String> = self
             .locks
             .iter()
@@ -386,12 +381,14 @@ impl PlanState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::SignedDuration;
 
     #[test]
     fn releasing_one_append_holder_keeps_the_other_claim() {
         let files = vec![OwnedFile::Claim {
             path: PathBuf::from("R.md"),
             mode: Some(FileMode::Append),
+            region: None,
         }];
         let mut claims = HashMap::new();
         add_file_claims(&mut claims, "a", &files);
@@ -440,7 +437,7 @@ mod tests {
             ("b".to_string(), DeliverableStatus::InProgress),
         ]);
         let mut state = PlanState::new(graph, statuses, cpm);
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         state.locks.insert(
             "b".into(),
             LockInfo {
@@ -448,7 +445,7 @@ mod tests {
                 deliverable_id: "b".into(),
                 caller_id: CallerId("w".into()),
                 acquired_at: now,
-                expires_at: now - chrono::Duration::hours(1),
+                expires_at: now - SignedDuration::from_hours(1),
             },
         );
         state.reap_expired(now);

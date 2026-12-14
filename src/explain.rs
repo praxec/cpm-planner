@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
+use crate::time::UtcDateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::overview::{
@@ -48,7 +48,7 @@ pub struct ExplainRequest {
     pub deliverable_id: Option<String>,
     /// The snapshot instant (EV status date, lease expiry). Defaults to the
     /// wall clock.
-    pub as_of: Option<DateTime<Utc>>,
+    pub as_of: Option<UtcDateTime>,
     /// Entries per list, `1..=MAX_LIMIT`; `None` is [`DEFAULT_LIMIT`].
     pub limit: Option<usize>,
 }
@@ -68,7 +68,7 @@ impl ExplainRequest {
         self
     }
 
-    pub fn with_as_of(mut self, as_of: DateTime<Utc>) -> Self {
+    pub fn with_as_of(mut self, as_of: UtcDateTime) -> Self {
         self.as_of = Some(as_of);
         self
     }
@@ -98,7 +98,7 @@ pub async fn explain<P: Planner + ?Sized>(
 ) -> Result<Explanation, PlannerError> {
     let limit = effective_limit(req.limit)?;
     let plan_id = planner.resolve_plan(req.plan).await?;
-    let as_of = req.as_of.unwrap_or_else(Utc::now);
+    let as_of = req.as_of.unwrap_or_else(UtcDateTime::now);
     let snapshot = read_snapshot(planner, &plan_id, as_of).await?;
     build_explanation(&snapshot, req.deliverable_id.as_deref(), limit)
 }
@@ -112,7 +112,7 @@ pub async fn explain<P: Planner + ?Sized>(
 pub struct Explanation {
     /// Always [`EXPLAIN_SCHEMA`].
     pub schema: String,
-    pub as_of: DateTime<Utc>,
+    pub as_of: UtcDateTime,
     pub plan: ExplainPlan,
     /// The deliverable asked about; omitted when none was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,7 +150,7 @@ pub enum DeliverableState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeaseView {
     pub caller_id: String,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: UtcDateTime,
     /// `expires_at <= as_of`: the next mutating call reaps it.
     pub expired: bool,
 }
@@ -267,6 +267,14 @@ pub struct NextWorkEntry {
     /// For `file_conflicting`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_conflicts: Vec<FileConflict>,
+    /// For a gate entry, and for `blocked_gate` (of the blocking gate): the
+    /// evidence scope that closes the gate (docs/evidence.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_scope: Option<crate::evidence::Scope>,
+    /// With `required_scope`: the identity fields its closing record must
+    /// carry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_identity_fields: Vec<crate::evidence::IdentityField>,
 }
 
 /// Every incomplete, unleased, not-failed deliverable in exactly one class.
@@ -366,7 +374,7 @@ pub fn preview_cohort(snapshot: &PlanSnapshot, index: &PlanIndex<'_>) -> CohortP
     preview
 }
 
-fn live_leases(locks: &[LockInfo], as_of: DateTime<Utc>) -> impl Iterator<Item = &LockInfo> {
+fn live_leases(locks: &[LockInfo], as_of: UtcDateTime) -> impl Iterator<Item = &LockInfo> {
     locks.iter().filter(move |l| l.expires_at > as_of)
 }
 
@@ -584,22 +592,40 @@ pub fn build_explanation(
                 | NextWorkClass::ReadyCritical
                 | NextWorkClass::ReadySlack
         );
+        let blocked_by = if ready {
+            None
+        } else {
+            index
+                .blocker_chain(id)
+                .and_then(|c| c.roots.first().map(|r| index.named(r)))
+        };
+        // The gate whose closing evidence this entry is about: the entry
+        // itself, or the gate blocking it.
+        let gate = index
+            .deliverable(id)
+            .filter(|d| crate::evidence::kind_of(d) == crate::evidence::DeliverableKind::Gate)
+            .or_else(|| {
+                (class == NextWorkClass::BlockedGate)
+                    .then(|| blocked_by.as_ref().and_then(|b| index.deliverable(&b.id)))
+                    .flatten()
+            });
+        let required_scope = gate
+            .and_then(|g| crate::evidence::scope_requirement(g).ok())
+            .and_then(|r| r.required);
         NextWorkEntry {
             item: index.item_ref(id),
             float: index.schedule(id).map_or(0.0, |r| r.float),
             next_milestone: index.next_milestone(id).map(|m| index.named(m)),
             action: ready.then(|| index.ready_action(id)),
-            blocked_by: if ready {
-                None
-            } else {
-                index
-                    .blocker_chain(id)
-                    .and_then(|c| c.roots.first().map(|r| index.named(r)))
-            },
+            blocked_by,
             file_conflicts: preview
                 .conflicting
                 .get(id)
                 .map(|v| v.iter().take(limit).cloned().collect())
+                .unwrap_or_default(),
+            required_scope,
+            required_identity_fields: required_scope
+                .map(|s| crate::evidence::required_identity_fields(s).to_vec())
                 .unwrap_or_default(),
         }
     };
@@ -906,7 +932,22 @@ pub fn render_markdown(e: &Explanation) -> String {
                     (None, Some(b)) => format!(" ← `{}`", b.id),
                     (None, None) => String::new(),
                 };
-                format!("{}{extra}", label(&n.item.id, &n.item.title))
+                let closes = n.required_scope.map_or_else(String::new, |scope| {
+                    let fields: Vec<&str> = n
+                        .required_identity_fields
+                        .iter()
+                        .map(|f| f.as_str())
+                        .collect();
+                    if fields.is_empty() {
+                        format!(" (gate closes with a {scope} record)")
+                    } else {
+                        format!(
+                            " (gate closes with a {scope} record: {})",
+                            fields.join(", ")
+                        )
+                    }
+                });
+                format!("{}{extra}{closes}", label(&n.item.id, &n.item.title))
             })
             .collect();
         out.push_str(&format!(

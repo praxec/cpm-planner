@@ -29,11 +29,14 @@ plan.optimize {"path": ".cpm-planner/plans/<name>/main.json", "capacities": {"ag
 - Takes one of `graph`, `plan_id` or `path`; optional `capacities`, `resource_key`,
   `project_buffer_pct`, `max_proposals` (default 32). Deterministic, no model or network call,
   never writes.
-- `proposals` (`merge`, `false_dependency`, `parallel_cohort`, `gate_consolidation`, `gate_bypass`)
-  are `plan.fork` edit lists already checked by lint, the schedule and simulate, with `deltas`
+- `proposals` (`merge`, `false_dependency`, `parallel_cohort`, `gate_consolidation`, `gate_bypass`,
+  `relationship_type`, `fan_in_union`, `pool_route`; never a cyclic one) are `plan.fork` edit lists already checked by lint, the schedule and simulate, with `deltas`
   (negative is better), `score`, `rationale`, `preserved` and `trade_offs`. Read every
   `trade_offs` entry. `rejected` lists candidates with their `reasons`.
 - Approvals, gates, milestones, contracts, acceptance criteria and owned files are always kept.
+- Optimize only finds defects the author already labelled (lint codes, shared `owned_files`), so
+  "no proposals" proves nothing: [vet first](../deliverable-cpm/SKILL.md#vet-before-you-lint).
+  Never accept a move that closes a loop; the graph stays a DAG.
 
 ## 2. Review (optional AI step)
 
@@ -51,11 +54,17 @@ the artifact handed over, until a pass changes nothing, a chain repeats, or 5 pa
 | Move | Edits |
 |---|---|
 | Add capacity to the bottleneck | `set_metadata` `owner`, or more capacity in `schedule` |
-| Move work to a cheaper pool | `set_metadata` `owner`, plus `set_effort` for review time |
+| Move work to a cheaper pool | `set_metadata` `owner`, plus `set_effort` for review time; only when the levelled `free_float` (plan.schedule rows) covers the added time plus the pool's queue delay, never on a `near_critical` path |
+| Choose pools for a target date | give work `metadata.modes` `[{pool, duration_hours\|estimate, cost}]`, run `plan.crash {target_hours, capacities}`, read `curve`, fork with its `edits` |
+| Overlap a hand-over | `set_edge` to `type: "ss"` plus `lag_hours` when part of the artifact is usable early (`metadata.available_at` lets optimize propose it) |
 | Crash a critical deliverable | `set_duration`, plus `set_effort` for the added cost |
 | Split along file or contract seams | `remove_edge` its dependents, `remove_deliverable`, `add_deliverable` the parts, `add_edge` the dependents back |
 | Contract first | `add_deliverable` with `metadata.contract`; for each consumer, `remove_edge` its dependents, `remove_deliverable`, `add_deliverable` with an `interface` edge, `add_edge` the dependents back |
 | Fast-track | `remove_edge`, only if nothing was actually consumed |
+| Shared file to claims | replace a file hand-over edge with `{path, mode: "append"}` claims, or move the rows into the contract |
+| Regroup by module | one deliverable (or `metadata.child_plan` node) per module, cross-module edges `interface` edges to the contract; shorten a child line itself, not its node |
+| Split a seam | producer and consumer lanes in parallel against the contract, plus one seam check ([fan-out and fan-in](../deliverable-cpm/SKILL.md#fan-out-and-fan-in)) |
+| De-caravan the fan-in | an integration whose effort grows with lane count becomes an order-free union plus one gate |
 | Merge waves | Remove the earlier wave's gates, repoint dependents, let the later gate prove both; keep targeted checks |
 | Reuse immutable evidence | Remove a repeated gate only when a prior evidence artifact has the same governed identity (complete tree/image, dependency lock/toolchain, test-contract version and environment); make the consumer depend on that evidence |
 

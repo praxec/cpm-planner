@@ -29,7 +29,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use chrono::{DateTime, Utc};
+use crate::time::UtcDateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::earned_value::{EvReport, EvRowStatus, PlanBaseline, Undefined};
@@ -154,7 +154,7 @@ pub struct OverviewRequest {
     pub plan: PlanRef,
     /// The snapshot instant: EV's PV status date and the instant leases are
     /// judged live or expired against. Defaults to the wall clock.
-    pub as_of: Option<DateTime<Utc>>,
+    pub as_of: Option<UtcDateTime>,
     pub options: OverviewOptions,
 }
 
@@ -167,7 +167,7 @@ impl OverviewRequest {
         }
     }
 
-    pub fn with_as_of(mut self, as_of: DateTime<Utc>) -> Self {
+    pub fn with_as_of(mut self, as_of: UtcDateTime) -> Self {
         self.as_of = Some(as_of);
         self
     }
@@ -203,7 +203,7 @@ impl OverviewRequest {
 #[derive(Debug, Clone)]
 pub struct PlanSnapshot {
     pub plan_id: PlanId,
-    pub as_of: DateTime<Utc>,
+    pub as_of: UtcDateTime,
     /// Head revision (1 for a plan never revised).
     pub revision: u32,
     /// The stored head graph (what `plan.get` returns).
@@ -227,7 +227,7 @@ pub struct PlanSnapshot {
 pub async fn read_snapshot<P: Planner + ?Sized>(
     planner: &P,
     plan_id: &PlanId,
-    as_of: DateTime<Utc>,
+    as_of: UtcDateTime,
 ) -> Result<PlanSnapshot, PlannerError> {
     for _ in 0..MAX_READ_ATTEMPTS {
         let (revision, graph) = planner.revision_graph(plan_id, None).await?;
@@ -297,7 +297,7 @@ pub async fn overview<P: Planner + ?Sized>(
     // Validate before any read so a bad request costs nothing.
     req.options.validate()?;
     let plan_id = planner.resolve_plan(req.plan).await?;
-    let as_of = req.as_of.unwrap_or_else(Utc::now);
+    let as_of = req.as_of.unwrap_or_else(UtcDateTime::now);
     let snapshot = read_snapshot(planner, &plan_id, as_of).await?;
     build_overview(&snapshot, &req.options)
 }
@@ -613,16 +613,32 @@ impl<'a> PlanIndex<'a> {
         }
     }
 
-    /// Direct prerequisites of `id` that are not `Complete`, in declaration
-    /// order.
+    /// Direct prerequisites of `id` that still keep it from starting, in
+    /// declaration order: a finish-to-start prerequisite that is not
+    /// `Complete`, or a start-to-start one that has not started. Finish-bound
+    /// (`ff`, `sf`) prerequisites never hold back a start.
     pub fn incomplete_prerequisites(&self, id: &str) -> Vec<&'a str> {
         self.deliverable(id)
             .map(|d| {
-                d.prerequisites
-                    .iter()
-                    .map(|p| p.id())
-                    .filter(|p| !self.is_complete(p))
-                    .collect()
+                let mut out: Vec<&'a str> = Vec::new();
+                for p in &d.prerequisites {
+                    let relation = p.relation();
+                    if relation.to_finish() {
+                        continue;
+                    }
+                    let met = if relation.from_start() {
+                        matches!(
+                            self.status(p.id()),
+                            DeliverableStatus::InProgress | DeliverableStatus::Complete
+                        )
+                    } else {
+                        self.is_complete(p.id())
+                    };
+                    if !met && !out.contains(&p.id()) {
+                        out.push(p.id());
+                    }
+                }
+                out
             })
             .unwrap_or_default()
     }
@@ -768,7 +784,7 @@ pub struct Overview {
     /// Always [`OVERVIEW_SCHEMA`].
     pub schema: String,
     /// The single instant every section is computed at.
-    pub as_of: DateTime<Utc>,
+    pub as_of: UtcDateTime,
     pub detail: Detail,
     /// The filter applied to the lists, echoed back; omitted when none.
     #[serde(default, skip_serializing_if = "OverviewFilter::is_empty")]
@@ -1119,8 +1135,8 @@ pub struct LeaseEntry {
     #[serde(flatten)]
     pub item: ItemRef,
     pub caller_id: String,
-    pub acquired_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub acquired_at: UtcDateTime,
+    pub expires_at: UtcDateTime,
     /// `expires_at <= as_of`: the next mutating call reaps it.
     pub expired: bool,
     /// Seconds from `as_of` to `expires_at` (negative once expired).
@@ -1375,7 +1391,7 @@ pub fn build_overview(
             acquired_at: l.acquired_at,
             expires_at: l.expires_at,
             expired: l.expires_at <= snapshot.as_of,
-            seconds_remaining: (l.expires_at - snapshot.as_of).num_seconds(),
+            seconds_remaining: (l.expires_at - snapshot.as_of).as_secs(),
         })
         .collect();
 

@@ -8,6 +8,41 @@ pub fn prerequisite_ids(d: &Deliverable) -> impl Iterator<Item = &str> {
     d.prerequisites.iter().map(|p| p.id())
 }
 
+/// Prerequisites of `d` that still hold it back (#160), distinct, in
+/// declaration order. To start (`finishing == false`): an `fs` prerequisite
+/// must be `Complete` and an `ss` one started (`InProgress` or `Complete`);
+/// `ff` and `sf` never gate starting. To complete (`finishing == true`)
+/// additionally an `ff` prerequisite must be `Complete` and an `sf` one
+/// started. Lag never gates execution: it is a scheduling quantity only.
+#[doc(hidden)]
+pub fn unmet_prerequisites<'a>(
+    d: &'a Deliverable,
+    statuses: &std::collections::HashMap<String, crate::plan::DeliverableStatus>,
+    finishing: bool,
+) -> Vec<&'a str> {
+    use crate::plan::DeliverableStatus;
+    let mut out: Vec<&str> = Vec::new();
+    for p in &d.prerequisites {
+        let relation = p.relation();
+        if relation.to_finish() && !finishing {
+            continue;
+        }
+        let status = statuses.get(p.id());
+        let met = if relation.from_start() {
+            matches!(
+                status,
+                Some(DeliverableStatus::InProgress | DeliverableStatus::Complete)
+            )
+        } else {
+            matches!(status, Some(DeliverableStatus::Complete))
+        };
+        if !met && !out.contains(&p.id()) {
+            out.push(p.id());
+        }
+    }
+    out
+}
+
 /// Transitive successors of every deliverable: `reach[x]` holds each id that
 /// must wait (directly or through a chain) for `x`. Computed once per
 /// validation; assumes nothing about acyclicity (a cycle is rejected later,
@@ -109,16 +144,38 @@ pub fn value_problems(graph: &crate::plan::PlanGraph) -> Vec<ValueProblem> {
             }
         }
         for p in &d.prerequisites {
+            // Lag may be negative (a lead, #160), bounded by MAX_HOURS either way.
             let lag = p.lag_hours();
-            if !hours_ok(lag) {
+            if !(lag.is_finite() && lag.abs() <= crate::plan::MAX_HOURS) {
                 out.push(ValueProblem {
-                    message: range_message(
-                        &format!("prerequisite '{}' of deliverable '{}'", p.id(), d.id),
-                        "lag_hours",
-                        lag,
+                    message: format!(
+                        "prerequisite '{}' of deliverable '{}' has invalid lag_hours {lag}; must be a finite number between -{max} and {max} (negative is a lead)",
+                        p.id(),
+                        d.id,
+                        max = crate::plan::MAX_HOURS
                     ),
                     ids: vec![d.id.clone(), p.id().to_string()],
                 });
+            }
+        }
+        for f in &d.owned_files {
+            if let Some(region) = f.region() {
+                let bad = if f.mode() != crate::plan::FileMode::Append {
+                    Some("a region needs mode \"append\"")
+                } else if region.trim().is_empty() || region.chars().count() > 256 {
+                    Some("a region must be 1 to 256 non-blank characters")
+                } else {
+                    None
+                };
+                if let Some(why) = bad {
+                    out.push(ValueProblem {
+                        message: format!(
+                            "{subject} claims '{}' with an invalid region: {why}",
+                            f.path().display()
+                        ),
+                        ids: vec![d.id.clone()],
+                    });
+                }
             }
         }
     }

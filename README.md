@@ -148,7 +148,7 @@ For details and environment variables, see [npm/README.md](npm/README.md).
 
 ### From source
 
-Build and install a tagged release with Cargo (Rust 1.99 or newer):
+Build and install a tagged release with Cargo (Rust 1.100 or newer):
 
 ```sh
 cargo install --git https://github.com/praxec/cpm-planner --tag <version> --locked

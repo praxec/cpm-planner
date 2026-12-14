@@ -255,7 +255,7 @@ fn deliverable_feeding_no_milestone_is_reported() {
 
 #[test]
 fn no_milestone_is_info_only() {
-    let g = graph(json!([d("a", json!([]), json!([]), json!({}))]));
+    let g = graph(json!([d("a", json!([]), json!(["a.rs"]), json!({}))]));
     let r = lint(&g);
     assert_eq!((r.clean, codes(&r)), (true, vec!["NO_MILESTONE"]));
 }
@@ -351,12 +351,27 @@ fn negative_effort_is_an_invalid_value() {
 }
 
 #[test]
-fn negative_lag_is_an_invalid_value() {
+fn negative_lag_is_a_lead_not_an_invalid_value() {
+    // #160: a negative lag_hours expresses a lead.
     let g = graph(json!([
         d("a", json!([]), json!([]), json!({})),
         d(
             "b",
             json!([{ "id": "a", "consumes": "x", "lag_hours": -2.0 }]),
+            json!([]),
+            json!({})
+        ),
+    ]));
+    assert!(finding(&lint(&g), "INVALID_VALUE").is_none());
+}
+
+#[test]
+fn lead_beyond_max_hours_is_an_invalid_value() {
+    let g = graph(json!([
+        d("a", json!([]), json!([]), json!({})),
+        d(
+            "b",
+            json!([{ "id": "a", "consumes": "x", "lag_hours": -1.0e9 }]),
             json!([]),
             json!({})
         ),
@@ -460,8 +475,8 @@ fn milestone_without_artifact_is_not_reported() {
 #[test]
 fn warning_only_graph_is_not_clean() {
     let g = graph(json!([
-        d("a", json!([]), json!([]), json!({})),
-        d("b", json!(["a"]), json!([]), json!({})),
+        d("a", json!([]), json!(["a.rs"]), json!({})),
+        d("b", json!(["a"]), json!(["b.rs"]), json!({})),
         ms("m", json!([edge("b")])),
     ]));
     let r = lint(&g);

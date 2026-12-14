@@ -29,7 +29,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::{DateTime, Utc};
+use crate::time::{SignedDuration, UtcDateTime};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -106,7 +106,7 @@ pub struct Handoff {
     pub thread: String,
     pub caller_id: String,
     pub deliverable_id: String,
-    pub completed_at: DateTime<Utc>,
+    pub completed_at: UtcDateTime,
 }
 
 /// Every stored handoff of `plan_id`, keyed by thread, unvalidated.
@@ -133,7 +133,7 @@ pub(crate) fn load_handoffs(
     let mut out = HashMap::new();
     for row in rows {
         let (thread, caller_id, deliverable_id, at_us) = row.map_err(backend)?;
-        let completed_at = DateTime::from_timestamp_micros(at_us).ok_or_else(|| {
+        let completed_at = UtcDateTime::from_timestamp_micros(at_us).ok_or_else(|| {
             backend(anyhow::anyhow!(
                 "corrupt timestamp in column thread_handoffs.completed_at_us: {at_us}"
             ))
@@ -182,7 +182,7 @@ pub(crate) fn record_handoff(
     thread: &str,
     caller_id: &str,
     deliverable_id: &str,
-    at: DateTime<Utc>,
+    at: UtcDateTime,
 ) -> Result<(), PlannerError> {
     conn.execute(
         "INSERT INTO thread_handoffs
@@ -225,8 +225,8 @@ pub(crate) struct AffinityView {
     handoffs: HashMap<String, Handoff>,
     caller: String,
     thread: Option<String>,
-    window: chrono::Duration,
-    now: DateTime<Utc>,
+    window: SignedDuration,
+    now: UtcDateTime,
 }
 
 /// A ready deliverable held back for another caller.
@@ -241,13 +241,13 @@ impl AffinityView {
         caller: &str,
         thread: Option<&str>,
         window: std::time::Duration,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> Self {
         Self {
             handoffs,
             caller: caller.to_string(),
             thread: thread.map(str::to_string),
-            window: chrono::Duration::from_std(window).unwrap_or(chrono::Duration::MAX),
+            window: SignedDuration::try_from(window).unwrap_or(SignedDuration::MAX),
             now,
         }
     }
@@ -274,10 +274,10 @@ impl AffinityView {
         if h.caller_id == self.caller {
             return None;
         }
-        let until = h.completed_at.checked_add_signed(self.window)?;
+        let until = h.completed_at.checked_add(self.window)?;
         (self.now < until).then(|| Hold {
             caller: h.caller_id.clone(),
-            remaining_seconds: (until - self.now).num_seconds().max(1),
+            remaining_seconds: (until - self.now).as_secs().max(1),
         })
     }
 }

@@ -348,6 +348,7 @@ async fn mark_status_with_wrong_caller_id_fails_with_lock_not_held() {
         PlannerError::LockNotHeld {
             caller_id,
             deliverable_id,
+            ..
         } => {
             assert_eq!(caller_id, "c2");
             assert_eq!(deliverable_id, "a");
@@ -1197,7 +1198,7 @@ async fn with_max_ttl_is_capped_at_thirty_days() {
         .unwrap();
     let lock = &cohort.rows[0].lock;
     assert_eq!(
-        (lock.expires_at - lock.acquired_at).num_seconds(),
+        (lock.expires_at - lock.acquired_at).as_secs(),
         30 * 24 * 60 * 60
     );
 }
@@ -1426,6 +1427,8 @@ fn edge(id: &str, consumes: Option<&str>, lag: Option<f32>) -> Prerequisite {
         consumes: consumes.map(str::to_string),
         kind: None,
         lag_hours: lag,
+        relation: None,
+        artifact_ref: None,
     }
 }
 
@@ -1520,10 +1523,20 @@ async fn consumes_difference_changes_plan_identity() {
 }
 
 #[tokio::test]
-async fn negative_lag_is_rejected() {
+async fn negative_lag_is_accepted_as_a_lead() {
+    // #160: lag_hours may be negative to express a lead.
+    let planner = BasicCpmPlanner::new();
+    let submitted = planner
+        .submit_plan(graph_b_after(edge("a", None, Some(-1.0))))
+        .await;
+    assert!(submitted.is_ok(), "got: {submitted:?}");
+}
+
+#[tokio::test]
+async fn lead_beyond_one_million_hours_is_rejected() {
     let planner = BasicCpmPlanner::new();
     let err = planner
-        .submit_plan(graph_b_after(edge("a", None, Some(-1.0))))
+        .submit_plan(graph_b_after(edge("a", None, Some(-2_000_000.0))))
         .await
         .unwrap_err();
     assert!(err.to_string().starts_with("INVALID_GRAPH"), "got: {err}");
@@ -1796,6 +1809,7 @@ async fn unordered_append_and_exclusive_claims_are_rejected() {
     a.owned_files = vec![cpm_planner::plan::OwnedFile::Claim {
         path: "REGISTRY.md".into(),
         mode: Some(cpm_planner::plan::FileMode::Append),
+        region: None,
     }];
     let graph = PlanGraph {
         deliverables: vec![a, deliverable("b", &["REGISTRY.md"], &[], Some(1.0))],
@@ -2098,7 +2112,10 @@ async fn submit_rejects_lag_above_one_million_hours() {
         max_chained_dispatch: None,
     };
     let err = planner.submit_plan(graph).await.unwrap_err();
-    assert!(err.to_string().contains("between 0 and 1000000"), "{err}");
+    assert!(
+        err.to_string().contains("between -1000000 and 1000000"),
+        "{err}"
+    );
 }
 
 #[tokio::test]

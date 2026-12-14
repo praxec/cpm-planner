@@ -2,8 +2,9 @@
 //!
 //! Plan files live at `<root>/.cpm-planner/plans/<name>/<variant>.json`.
 //! Caller-supplied paths are relative to the root and validated component by
-//! component: no `..`, no absolute paths, no backslashes, no extra
-//! components, slug-checked name/variant.
+//! component: no `..`, no backslashes, no extra components, slug-checked
+//! name/variant. An absolute path is accepted only when it canonicalises
+//! inside the root, and is then validated in its root-relative form.
 //!
 //! # Guarantees
 //!
@@ -220,12 +221,21 @@ impl ProjectRoot {
 
     /// Validate a root-relative path of the exact form
     /// `.cpm-planner/plans/<name>/<variant>.json`.
+    ///
+    /// An absolute path is accepted when it canonicalises inside the root: it
+    /// is converted to the root-relative form and validated like one. Outside
+    /// the root it is `INVALID_PATH` naming the root and the inline `graph`
+    /// alternative.
     pub fn resolve_plan_file(&self, rel: &str) -> Result<PlanFileRef, PlannerError> {
-        if rel.contains('\0') || rel.contains('\\') {
+        if rel.contains('\0') {
             return Err(invalid("path contains NUL or backslash"));
         }
         if rel.starts_with('/') || Path::new(rel).is_absolute() {
-            return Err(invalid("absolute paths are not allowed"));
+            let relative = self.relative_to_root(Path::new(rel))?;
+            return self.resolve_plan_file(&relative);
+        }
+        if rel.contains('\\') {
+            return Err(invalid("path contains NUL or backslash"));
         }
         let parts: Vec<&str> = rel.split('/').collect();
         if parts.contains(&"..") {
@@ -245,6 +255,47 @@ impl ProjectRoot {
             return Err(invalid(format!("plan file {file:?} must end in .json")));
         };
         self.plan_file(name, variant)
+    }
+
+    /// The root-relative, `/`-separated form of an absolute path that
+    /// canonicalises inside the root. The deepest existing ancestor is
+    /// canonicalised (so a symlink is resolved before the containment check)
+    /// and the not-yet-existing tail is appended unchanged; the tail is then
+    /// validated by [`Self::resolve_plan_file`] like any relative path.
+    fn relative_to_root(&self, abs: &Path) -> Result<String, PlannerError> {
+        let outside = || {
+            invalid(format!(
+                "'{}' is outside the project root '{}'; paths are relative to that root; \
+                 pass the plan inline with \"graph\" to lint or optimize a file outside it",
+                abs.display(),
+                self.root.display()
+            ))
+        };
+        let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
+        let mut base = abs;
+        let canonical = loop {
+            match base.canonicalize() {
+                Ok(c) => break c,
+                Err(_) => {
+                    let (Some(parent), Some(name)) = (base.parent(), base.file_name()) else {
+                        return Err(outside());
+                    };
+                    tail.push(name);
+                    base = parent;
+                }
+            }
+        };
+        let inside = canonical.strip_prefix(&self.root).map_err(|_| outside())?;
+        let mut parts: Vec<String> = Vec::new();
+        for c in inside.iter().chain(tail.into_iter().rev()) {
+            let Some(c) = c.to_str() else {
+                return Err(invalid(format!("path {} is not UTF-8", abs.display())));
+            };
+            parts.push(c.to_string());
+        }
+        // The root itself joins to "", which fails the shape check with the
+        // usual "path must be ..." message.
+        Ok(parts.join("/"))
     }
 
     /// Build and confinement-check the ref for `<name>/<variant>`.

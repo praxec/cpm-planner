@@ -21,7 +21,7 @@ fn edges(ids: &[&str]) -> Value {
 }
 
 fn work(id: &str, prereqs: &[&str], hours: f32) -> Value {
-    json!({ "id": id, "owned_files": [], "prerequisites": edges(prereqs),
+    json!({ "id": id, "owned_files": [format!("src/{id}.rs")], "prerequisites": edges(prereqs),
             "estimated_effort_hours": hours,
             "metadata": { "artifact": "x", "owner": "agent" } })
 }

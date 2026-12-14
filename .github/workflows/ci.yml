@@ -27,7 +27,7 @@ jobs:
         timeout-minutes: 20
         steps:
             - uses: actions/checkout@v7
-            - uses: dtolnay/rust-toolchain@1.99.1
+            - uses: dtolnay/rust-toolchain@1.100.1
             - uses: taiki-e/install-action@nextest
             - uses: Swatinem/rust-cache@v2
             - name: Build
@@ -55,7 +55,7 @@ jobs:
         timeout-minutes: 15
         steps:
             - uses: actions/checkout@v7
-            - uses: dtolnay/rust-toolchain@1.99.1
+            - uses: dtolnay/rust-toolchain@1.100.1
               with:
                   components: rustfmt, clippy
             - uses: Swatinem/rust-cache@v2
@@ -88,7 +88,7 @@ jobs:
             RUSTDOCFLAGS: -D warnings
         steps:
             - uses: actions/checkout@v7
-            - uses: dtolnay/rust-toolchain@1.99.1
+            - uses: dtolnay/rust-toolchain@1.100.1
             - uses: Swatinem/rust-cache@v2
             - name: cargo doc
               run: cargo doc --workspace --no-deps --locked
@@ -99,7 +99,7 @@ jobs:
         timeout-minutes: 20
         steps:
             - uses: actions/checkout@v7
-            - uses: dtolnay/rust-toolchain@1.99.1
+            - uses: dtolnay/rust-toolchain@1.100.1
             - uses: Swatinem/rust-cache@v2
             # Both crates, cpm-planner-core first: cargo packages the workspace
             # in dependency order and verifies cpm-planner against the packaged

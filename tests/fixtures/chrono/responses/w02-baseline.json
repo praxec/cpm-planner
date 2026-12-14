@@ -1,0 +1,28 @@
+{
+  "plan_id": "plan_FIXTURE",
+  "baseline_number": 1,
+  "start": "2026-03-02T09:00:00Z",
+  "calendar": {
+    "hours_per_day": 8.0,
+    "day_start": "09:00",
+    "workdays": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri"
+    ],
+    "utc_offset_minutes": 60
+  },
+  "bac": 8.0,
+  "finish_hours": 3.5,
+  "deliverable_count": 5,
+  "reason": "fixture baseline",
+  "backfilled": false,
+  "schedule": "cpm",
+  "capacities": null,
+  "resource_key": null,
+  "project_buffer_pct": null,
+  "project_buffer_hours": null,
+  "calendar_wait_hours": 0.0
+}

@@ -1,0 +1,133 @@
+{
+  "start": "2026-03-02T09:00:00Z",
+  "makespan": 4.0,
+  "cpm_makespan": 4.0,
+  "rows": [
+    {
+      "id": "impl",
+      "resource": "agent",
+      "resources": {
+        "agent": 1
+      },
+      "start": 0.0,
+      "finish": 2.0,
+      "start_at": "2026-03-02T09:00:00Z",
+      "finish_at": "2026-03-02T11:00:00Z",
+      "calendars": [
+        "default"
+      ],
+      "calendar_wait_hours": 0.0,
+      "free_float": 0.0
+    },
+    {
+      "id": "regression",
+      "resource": "owner",
+      "resources": {
+        "owner": 1
+      },
+      "start": 2.0,
+      "finish": 3.0,
+      "start_at": "2026-03-02T11:00:00Z",
+      "finish_at": "2026-03-02T12:00:00Z",
+      "calendars": [
+        "owner"
+      ],
+      "calendar_wait_hours": 0.0,
+      "free_float": 1.0
+    },
+    {
+      "id": "docs",
+      "resource": "agent",
+      "resources": {
+        "agent": 1
+      },
+      "start": 0.0,
+      "finish": 3.0,
+      "start_at": "2026-03-02T09:00:00Z",
+      "finish_at": "2026-03-02T12:00:00Z",
+      "calendars": [
+        "default"
+      ],
+      "calendar_wait_hours": 0.0,
+      "free_float": 0.0
+    },
+    {
+      "id": "polish",
+      "resource": "agent",
+      "resources": {
+        "agent": 1
+      },
+      "start": 2.0,
+      "finish": 3.5,
+      "start_at": "2026-03-02T11:00:00Z",
+      "finish_at": "2026-03-02T12:30:00Z",
+      "calendars": [
+        "default"
+      ],
+      "calendar_wait_hours": 0.0,
+      "free_float": 0.5
+    },
+    {
+      "id": "signoff",
+      "resource": "owner",
+      "resources": {
+        "owner": 1
+      },
+      "start": 0.0,
+      "finish": 0.5,
+      "start_at": "2026-03-02T09:00:00Z",
+      "finish_at": "2026-03-02T09:30:00Z",
+      "calendars": [
+        "owner"
+      ],
+      "calendar_wait_hours": 0.0,
+      "free_float": 3.5
+    },
+    {
+      "id": "notes",
+      "resource": "agent",
+      "resources": {
+        "agent": 1
+      },
+      "start": 3.0,
+      "finish": 4.0,
+      "start_at": "2026-03-02T12:00:00Z",
+      "finish_at": "2026-03-02T13:00:00Z",
+      "calendars": [
+        "default"
+      ],
+      "calendar_wait_hours": 0.0,
+      "free_float": 0.0
+    }
+  ],
+  "load": [
+    {
+      "resource": "agent",
+      "capacity": 2,
+      "busy_hours": 7.5,
+      "available_hours": 8.0,
+      "utilisation": 0.9375
+    },
+    {
+      "resource": "owner",
+      "capacity": 1,
+      "busy_hours": 1.5,
+      "available_hours": 4.0,
+      "utilisation": 0.375
+    }
+  ],
+  "driving_chain": [
+    {
+      "id": "docs",
+      "waited_on": "start"
+    },
+    {
+      "id": "notes",
+      "waited_on": "dependency"
+    }
+  ],
+  "project_buffer_hours": 1.0,
+  "feeding_buffers": [],
+  "calendar_wait_hours": -0.0,
+  "near_critical": []
+}

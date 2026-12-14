@@ -8,7 +8,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Duration, TimeZone, Utc};
 use cpm_planner::BasicCpmPlanner;
 use cpm_planner::audit::MemoryAuditSink;
 use cpm_planner::calendar::{CalendarSpec, ScheduleCalendar};
@@ -24,14 +23,15 @@ use cpm_planner::ports::Planner;
 use cpm_planner::resource_schedule::{
     ScheduleRequest, resource_schedule, resource_schedule_on_calendar,
 };
+use cpm_planner::time::{SignedDuration, UtcDateTime};
 
-fn t0() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 1, 5, 0, 0, 0).unwrap()
+fn t0() -> UtcDateTime {
+    UtcDateTime::from_ymd_hms(2026, 1, 5, 0, 0, 0).unwrap()
 }
 
 struct Fixture {
     planner: BasicCpmPlanner,
-    now: Arc<Mutex<DateTime<Utc>>>,
+    now: Arc<Mutex<UtcDateTime>>,
     audit: Arc<MemoryAuditSink>,
 }
 
@@ -54,7 +54,7 @@ impl Fixture {
 
     fn advance(&self, hours: i64) {
         let mut now = self.now.lock().unwrap();
-        *now += Duration::hours(hours);
+        *now += SignedDuration::from_hours(hours);
     }
 
     async fn plan(&self) -> PlanId {
@@ -165,7 +165,7 @@ async fn baseline_start_defaults_to_the_clock() {
         .baseline(BaselineRequest::new(plan_id))
         .await
         .unwrap();
-    assert_eq!(out.start, t0() + Duration::hours(3));
+    assert_eq!(out.start, t0() + SignedDuration::from_hours(3));
 }
 
 #[tokio::test]
@@ -295,7 +295,7 @@ async fn ev_honours_an_explicit_as_of() {
     let plan_id = f.baselined().await;
     let r = f
         .planner
-        .ev(&plan_id, Some(t0() + Duration::hours(15)))
+        .ev(&plan_id, Some(t0() + SignedDuration::from_hours(15)))
         .await
         .unwrap();
     assert_eq!(r.pv, 15.0);
@@ -317,7 +317,7 @@ async fn ev_right_after_baseline_with_completed_work_has_null_spi() {
     f.complete_a(&plan_id).await;
     let r = f
         .planner
-        .ev(&plan_id, Some(t0() + Duration::seconds(1)))
+        .ev(&plan_id, Some(t0() + SignedDuration::from_secs(1)))
         .await
         .unwrap();
     assert!(r.spi.is_none());
@@ -414,7 +414,7 @@ async fn snapshot_summary_is_taken_at_the_clock() {
         .snapshot(SnapshotRequest::new(plan_id))
         .await
         .unwrap();
-    assert_eq!(out.summary.taken_at, t0() + Duration::hours(2));
+    assert_eq!(out.summary.taken_at, t0() + SignedDuration::from_hours(2));
 }
 
 #[tokio::test]
@@ -443,7 +443,8 @@ async fn two_low_snapshots(f: &Fixture) -> (PlanId, Vec<String>) {
         let out = f
             .planner
             .snapshot(
-                SnapshotRequest::new(plan_id.clone()).with_as_of(t0() + Duration::hours(hours)),
+                SnapshotRequest::new(plan_id.clone())
+                    .with_as_of(t0() + SignedDuration::from_hours(hours)),
             )
             .await
             .unwrap();
@@ -473,7 +474,7 @@ async fn first_low_snapshot_raises_no_alert() {
     let plan_id = f.baselined().await;
     let out = f
         .planner
-        .snapshot(SnapshotRequest::new(plan_id).with_as_of(t0() + Duration::hours(10)))
+        .snapshot(SnapshotRequest::new(plan_id).with_as_of(t0() + SignedDuration::from_hours(10)))
         .await
         .unwrap();
     assert!(out.summary.alerts.is_empty());
@@ -552,12 +553,14 @@ async fn ev_alerts_ignore_the_current_reading() {
     let f = Fixture::new();
     let plan_id = f.baselined().await;
     f.planner
-        .snapshot(SnapshotRequest::new(plan_id.clone()).with_as_of(t0() + Duration::hours(10)))
+        .snapshot(
+            SnapshotRequest::new(plan_id.clone()).with_as_of(t0() + SignedDuration::from_hours(10)),
+        )
         .await
         .unwrap();
     let r = f
         .planner
-        .ev(&plan_id, Some(t0() + Duration::hours(12)))
+        .ev(&plan_id, Some(t0() + SignedDuration::from_hours(12)))
         .await
         .unwrap();
     assert!(r.alerts.is_empty(), "{:?}", r.alerts);
@@ -568,7 +571,9 @@ async fn snapshot_alerts_ignore_snapshots_from_previous_baseline() {
     let f = Fixture::new();
     let plan_id = f.baselined().await;
     f.planner
-        .snapshot(SnapshotRequest::new(plan_id.clone()).with_as_of(t0() + Duration::hours(10)))
+        .snapshot(
+            SnapshotRequest::new(plan_id.clone()).with_as_of(t0() + SignedDuration::from_hours(10)),
+        )
         .await
         .unwrap();
     f.planner
@@ -577,7 +582,7 @@ async fn snapshot_alerts_ignore_snapshots_from_previous_baseline() {
         .unwrap();
     let out = f
         .planner
-        .snapshot(SnapshotRequest::new(plan_id).with_as_of(t0() + Duration::hours(12)))
+        .snapshot(SnapshotRequest::new(plan_id).with_as_of(t0() + SignedDuration::from_hours(12)))
         .await
         .unwrap();
     assert!(out.summary.alerts.is_empty(), "{:?}", out.summary.alerts);
@@ -592,7 +597,8 @@ async fn backfilled_snapshot_sorts_by_as_of() {
         last = Some(
             f.planner
                 .snapshot(
-                    SnapshotRequest::new(plan_id.clone()).with_as_of(t0() + Duration::hours(hours)),
+                    SnapshotRequest::new(plan_id.clone())
+                        .with_as_of(t0() + SignedDuration::from_hours(hours)),
                 )
                 .await
                 .unwrap(),
@@ -607,7 +613,7 @@ async fn backfilled_snapshot_sorts_by_as_of() {
         .collect();
     let want: Vec<serde_json::Value> = [5, 10]
         .iter()
-        .map(|h| serde_json::to_value(t0() + Duration::hours(*h)).unwrap())
+        .map(|h| serde_json::to_value(t0() + SignedDuration::from_hours(*h)).unwrap())
         .collect();
     assert_eq!(order, want);
 }
@@ -628,7 +634,10 @@ async fn snapshot_summary_explains_undefined_cpi() {
 
 async fn snapshot_at(f: &Fixture, plan_id: &PlanId, hours: i64) -> Vec<String> {
     f.planner
-        .snapshot(SnapshotRequest::new(plan_id.clone()).with_as_of(t0() + Duration::hours(hours)))
+        .snapshot(
+            SnapshotRequest::new(plan_id.clone())
+                .with_as_of(t0() + SignedDuration::from_hours(hours)),
+        )
         .await
         .unwrap()
         .summary
@@ -757,7 +766,7 @@ async fn snapshot_with_past_as_of_is_marked_backfilled() {
     f.advance(5);
     let out = f
         .planner
-        .snapshot(SnapshotRequest::new(plan_id).with_as_of(t0() + Duration::hours(2)))
+        .snapshot(SnapshotRequest::new(plan_id).with_as_of(t0() + SignedDuration::from_hours(2)))
         .await
         .unwrap();
     assert!(out.summary.backfilled);
@@ -841,7 +850,7 @@ impl Fixture {
 
     async fn pv_at(&self, plan_id: &PlanId, hours: i64) -> f32 {
         self.planner
-            .ev(plan_id, Some(t0() + Duration::hours(hours)))
+            .ev(plan_id, Some(t0() + SignedDuration::from_hours(hours)))
             .await
             .unwrap()
             .pv
@@ -1316,8 +1325,8 @@ async fn uniform_map_pv_equals_single_calendar_pv() {
 // The worked example of docs/calendars.md, section 8: agents 24/7, the
 // owner Monday to Friday 09:00-17:00 at UTC-5, start Friday 14:00 local.
 
-fn example_start() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 11, 13, 19, 0, 0).unwrap()
+fn example_start() -> UtcDateTime {
+    UtcDateTime::from_ymd_hms(2026, 11, 13, 19, 0, 0).unwrap()
 }
 
 fn example_calendar() -> serde_json::Value {
@@ -1369,7 +1378,10 @@ impl Fixture {
         hours: i64,
     ) -> cpm_planner::earned_value::EvReport {
         self.planner
-            .ev(plan_id, Some(example_start() + Duration::hours(hours)))
+            .ev(
+                plan_id,
+                Some(example_start() + SignedDuration::from_hours(hours)),
+            )
             .await
             .unwrap()
     }
