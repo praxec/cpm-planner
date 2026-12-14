@@ -146,6 +146,7 @@ pub mod explain;
 #[cfg(test)]
 mod lease_hours_tests;
 pub mod lint;
+pub mod lint_rules;
 pub mod llm;
 mod locks;
 #[cfg(test)]

@@ -422,6 +422,10 @@ struct GraphOrPlanIdArgs {
     plan_id: Option<String>,
     #[serde(default)]
     path: Option<String>,
+    /// Raise the strict lint rules (`docs/lint.md`); `CPM_STRICT_LINT=1`
+    /// does the same.
+    #[serde(default)]
+    strict: bool,
 }
 
 /// `plan.schedule`: the graph/plan selector plus the leveling inputs
@@ -1377,6 +1381,10 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                     "project_key": {
                         "type": "string",
                         "description": "Project of project mode (default: the discovered project root)."
+                    },
+                    "strict": {
+                        "type": "boolean",
+                        "description": "Raise the strict rules (docs/lint.md): EDGE_NO_ARTIFACT_REF per edge and CONTRACT_SEAM_UNCHECKED to warning, WORK_WITHOUT_FILES on executor-owned work to error, untagged contract seams reported. CPM_STRICT_LINT=1 does the same; CPM_STRICT_EDGES=1 raises EDGE_NO_ARTIFACT_REF alone. Default false."
                     }
                 },
                 "additionalProperties": false
@@ -2571,9 +2579,21 @@ impl PlanServer {
             .await
             .map_err(planner_error_to_mcp)?;
         let near = crate::schedule::near_critical(&status.schedule, None);
-        let mut out = to_value(&status)?;
-        out["near_critical"] = to_value(&near)?;
-        Ok(out)
+        let mut value = to_value(&status)?;
+        value["near_critical"] = to_value(&near)?;
+        // Contract blast radius (#164), present only for plans with contracts.
+        let definition = self
+            .planner
+            .get_plan(&plan_id)
+            .await
+            .map_err(planner_error_to_mcp)?;
+        if let (Some(object), Some(contracts)) = (
+            value.as_object_mut(),
+            crate::lint_rules::contract_summary(&definition.graph),
+        ) {
+            object.insert("contracts".to_string(), to_value(&contracts)?);
+        }
+        Ok(value)
     }
 
     async fn handle_get(&self, args: Value) -> Result<Value, McpError> {
@@ -2656,7 +2676,20 @@ impl PlanServer {
             .resolve_graph(parsed.graph, parsed.plan_id, parsed.path)
             .await?;
         let (graph, child_findings) = self.expand_for_lint(graph, stored_plan.as_deref())?;
-        let mut report = run_blocking(move || Ok(crate::lint::lint(&graph))).await?;
+        let strict = parsed.strict;
+        let root = self.planner.project_root().map(|r| r.root().to_path_buf());
+        let (mut report, coverage, contracts) = run_blocking(move || {
+            let opts = crate::lint::LintOptions {
+                root: root.as_deref(),
+                strict,
+            };
+            Ok((
+                crate::lint::lint_with(&graph, &opts),
+                crate::lint_rules::edge_ref_coverage(&graph),
+                crate::lint_rules::contract_summary(&graph),
+            ))
+        })
+        .await?;
         for finding in child_findings {
             crate::lint::push_finding(&mut report, finding);
         }
@@ -2692,7 +2725,19 @@ impl PlanServer {
                 );
             }
         }
-        to_value(&report)
+        // `edge_ref_coverage` is a summary next to the report rather than
+        // one EDGE_NO_ARTIFACT_REF info finding per edge (docs/lint.md).
+        let mut value = to_value(&report)?;
+        if let Some(object) = value.as_object_mut()
+            && coverage.edges > 0
+        {
+            object.insert("edge_ref_coverage".to_string(), to_value(&coverage)?);
+        }
+        // Contract blast radius (#164), present only for plans with contracts.
+        if let (Some(object), Some(contracts)) = (value.as_object_mut(), contracts) {
+            object.insert("contracts".to_string(), to_value(&contracts)?);
+        }
+        Ok(value)
     }
 
     async fn handle_schedule(&self, args: Value) -> Result<Value, McpError> {
@@ -2710,16 +2755,28 @@ impl PlanServer {
             .resolve_graph(parsed.graph, parsed.plan_id, None)
             .await?;
         let graph = self.expand_for_analysis(graph, stored_plan.as_deref(), Some(&request))?;
-        let (schedule, near) = run_blocking(move || {
+        let (schedule, near, findings) = run_blocking(move || {
             let schedule = resource_schedule_on_calendar(&graph, &request, calendar.as_ref())?;
             let cpm = crate::schedule::compute_cpm(&graph)?;
             let rows = crate::schedule::schedule_rows(&graph, &cpm);
-            Ok((schedule, crate::schedule::near_critical(&rows, near_hours)))
+            let findings = crate::lint_rules::caravan_schedule_findings(&graph, &schedule);
+            Ok((
+                schedule,
+                crate::schedule::near_critical(&rows, near_hours),
+                findings,
+            ))
         })
         .await?;
-        let mut out = to_value(&schedule)?;
-        out["near_critical"] = to_value(&near)?;
-        Ok(out)
+        let mut value = to_value(&schedule)?;
+        value["near_critical"] = to_value(&near)?;
+        // FAN_IN_CARAVAN point 3 (#163) is a capacity effect, so it is
+        // reported here; the key is present only with a finding.
+        if let Some(object) = value.as_object_mut()
+            && !findings.is_empty()
+        {
+            object.insert("findings".to_string(), to_value(&findings)?);
+        }
+        Ok(value)
     }
 
     async fn handle_simulate(&self, args: Value) -> Result<Value, McpError> {
@@ -3742,6 +3799,8 @@ struct ProjectLintArgs {
     lines: Option<Vec<String>>,
     #[serde(default)]
     project_key: Option<String>,
+    #[serde(default)]
+    strict: bool,
 }
 
 /// Whether `plan.lint` arguments ask for project mode.
@@ -3952,9 +4011,20 @@ impl PlanServer {
             }
         }
         let focus = args.lines;
-        let report =
-            run_blocking(move || Ok(crate::project_lint::lint_project(&all, focus.as_deref())))
-                .await?;
+        let strict = args.strict;
+        let root = self.planner.project_root().map(|r| r.root().to_path_buf());
+        let report = run_blocking(move || {
+            let opts = crate::lint::LintOptions {
+                root: root.as_deref(),
+                strict,
+            };
+            Ok(crate::project_lint::lint_project_with(
+                &all,
+                focus.as_deref(),
+                &opts,
+            ))
+        })
+        .await?;
         to_value(&report)
     }
 }

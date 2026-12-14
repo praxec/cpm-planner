@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::Serialize;
 
 use crate::child_plans::{self, ChildPlan, ExpandIssue};
-use crate::lint::{LintFinding, LintReport, Severity, lint, push_finding};
+use crate::lint::{LintFinding, LintOptions, LintReport, Severity, lint_with, push_finding};
 use crate::plan::{Deliverable, DeliverableStatus, OwnedFile, PlanGraph};
 
 /// One plan line as loaded for project lint.
@@ -90,6 +90,16 @@ pub struct ProjectLintReport {
 /// together. `lines` is every line of the project, so child nodes resolve
 /// even when their line is not in focus.
 pub fn lint_project(lines: &[ProjectLine], focus: Option<&[String]>) -> ProjectLintReport {
+    lint_project_with(lines, focus, &LintOptions::default())
+}
+
+/// [`lint_project`] with explicit lint options (project root, strict mode)
+/// for every line's report.
+pub fn lint_project_with(
+    lines: &[ProjectLine],
+    focus: Option<&[String]>,
+    opts: &LintOptions<'_>,
+) -> ProjectLintReport {
     let by_line: HashMap<&str, &ProjectLine> = lines.iter().map(|l| (l.line.as_str(), l)).collect();
     let in_focus = |line: &str| focus.is_none_or(|f| f.iter().any(|x| x == line));
     let focused: Vec<&ProjectLine> = lines.iter().filter(|l| in_focus(&l.line)).collect();
@@ -103,7 +113,7 @@ pub fn lint_project(lines: &[ProjectLine], focus: Option<&[String]>) -> ProjectL
     let mut reports = Vec::with_capacity(focused.len());
     for l in &focused {
         let expansion = child_plans::expand(&l.graph, Some(&l.line), None, loader);
-        let mut report = lint(&expansion.graph);
+        let mut report = lint_with(&expansion.graph, opts);
         for f in child_plans::parent_edge_findings(&l.graph) {
             push_finding(&mut report, f);
         }
