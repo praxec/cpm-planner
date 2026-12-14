@@ -81,7 +81,7 @@ fn is_wal_index_unavailable(err: &anyhow::Error) -> bool {
                 || matches!(
                     e,
                     rusqlite::Error::SqliteFailure(failure, _)
-                        if failure.extended_code == SQLITE_READONLY_DIRECTORY
+                        if failure.extended_code.get() == SQLITE_READONLY_DIRECTORY
                 )
         })
     })

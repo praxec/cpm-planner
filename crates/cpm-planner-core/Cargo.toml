@@ -3,10 +3,9 @@ name = "cpm-planner-core"
 # Always the same version as cpm-planner (scripts/check-version-sync.sh).
 version = "0.8.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/praxec/cpm-planner"
-homepage = "https://github.com/praxec/cpm-planner"
 documentation = "https://docs.rs/cpm-planner-core"
 description = "Pure Critical Path Method kernel of cpm-planner: plan graph model, CPM forward/backward pass, slack and critical path, resource levelling, Monte Carlo and earned value, with no SQLite, async runtime or I/O."
 authors = ["Matthew Cochran <matthew@cochranweb.com>"]
@@ -23,7 +22,7 @@ targets = ["x86_64-unknown-linux-gnu"]
 [dependencies]
 anyhow = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
-rand = { version = "0.10.3", default-features = false }
+rand = { version = "0.10.5", default-features = false }
 rand_chacha = { version = "0.10.0", default-features = false }
 rand_distr = { version = "0.6.0", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
