@@ -298,6 +298,7 @@ fn names_resource_constraint(consumes: &str) -> bool {
     PHRASES
         .iter()
         .any(|phrase| text.contains(&format!(" {phrase} ")))
+        || crate::lint_rules::names_resource_pattern(&text)
 }
 
 fn is_manual_merge(d: &Deliverable) -> bool {
@@ -351,7 +352,7 @@ fn consumes_quality_findings(graph: &PlanGraph) -> Vec<LintFinding> {
                 ));
             }
             repeated
-                .entry(normalized.clone())
+                .entry(crate::lint_rules::repeat_key(&normalized, &dependent.id))
                 .or_default()
                 .push((dependent.id.clone(), prerequisite.id().to_string()));
             if by_id
@@ -523,8 +524,25 @@ fn thread_findings(graph: &PlanGraph) -> Vec<LintFinding> {
     out
 }
 
-/// Lint `graph`. Never errors or panics.
+/// Inputs of [`lint_with`] beyond the graph.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LintOptions<'a> {
+    /// Project root, for the rules that look at the files a plan claims
+    /// (`OWNED_FILE_UNROOTED`, `OVERBROAD_CLAIM`'s file count,
+    /// `EDGE_ARTIFACT_UNRESOLVED`'s owned-file symbol search).
+    pub root: Option<&'a std::path::Path>,
+    /// Raise the "strict" rules of `docs/lint.md` (also `CPM_STRICT_LINT=1`).
+    pub strict: bool,
+}
+
+/// Lint `graph` with default options (no project root, not strict). Never
+/// errors or panics.
 pub fn lint(graph: &PlanGraph) -> LintReport {
+    lint_with(graph, &LintOptions::default())
+}
+
+/// Lint `graph` with `opts`. Never errors or panics.
+pub fn lint_with(graph: &PlanGraph, opts: &LintOptions) -> LintReport {
     use Severity::{Error, Info, Warning};
     let mut out: Vec<LintFinding> = Vec::new();
 
@@ -698,12 +716,14 @@ pub fn lint(graph: &PlanGraph) -> LintReport {
         }
     }
     out.extend(consumes_quality_findings(graph));
+    out.extend(crate::lint_rules::local_findings(graph, opts));
 
     // Structure checks need a well-formed DAG with unique ids.
     let mut wave_report = None;
     if !cyclic && !unknown && !duplicated {
         out.extend(structure_findings(graph));
         out.extend(thread_findings(graph));
+        out.extend(crate::lint_rules::graph_findings(graph, opts));
         wave_report = waves::analyze(graph);
         if let Some(report) = &wave_report {
             out.extend(waves::wave_findings(graph, report));
