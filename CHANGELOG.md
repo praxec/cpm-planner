@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-14
+
 ### Added
 
 - Precedence relationships on edges (`type`: `fs` | `ss` | `ff` | `sf`) with lags and leads
@@ -106,6 +108,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - chrono (unmaintained, RUSTSEC-2026-0543) is replaced by jiff. Times keep their exact text in
   stores, plan responses and messages; the public time type is now `cpm_planner::time::UtcDateTime`
   and durations are `jiff::SignedDuration` (#168).
+
+### Breaking (library API)
+
+- Library: the public time type is `cpm_planner::time::UtcDateTime` (was `chrono::DateTime<Utc>`) and
+  durations are `jiff::SignedDuration`; chrono is no longer a dependency (#168). Stored and wire text is
+  unchanged.
+- Library: `Prerequisite` gains a relationship `type` (`fs` | `ss` | `ff` | `sf`) and lead/lag; float
+  results gain `free_float`, `independent_float` and `interfering_float`; the planner tool surface adds
+  `plan.crash` and `plan.refresh_evidence` (thirty tools). Exhaustive matches and struct literals over
+  these types need updating (#160, #161, #162, #143).
 
 ## [0.8.0] - 2026-11-13
 
@@ -592,7 +604,8 @@ approximations. For the method, caveats and known limitations, see
 - Six-tool MCP surface: `plan.submit`, `plan.acquire_cohort`, `plan.heartbeat`,
   `plan.mark_status`, `plan.status`, and `plan.force_release`.
 
-[Unreleased]: https://github.com/praxec/cpm-planner/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/praxec/cpm-planner/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/praxec/cpm-planner/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/praxec/cpm-planner/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/praxec/cpm-planner/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/praxec/cpm-planner/compare/v0.6.0...v0.7.0
