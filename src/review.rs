@@ -405,6 +405,18 @@ pub struct ReviewReport {
     /// chain differs has new edges to vet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub critical_path: Vec<String>,
+    /// Proposals dropped before verification, e.g. one whose edits would
+    /// introduce a cycle (`proposal_dropped: "cycle"`, #151).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<ReviewDiagnostic>,
+}
+
+/// Why a drafted proposal never reached verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewDiagnostic {
+    pub proposal_id: String,
+    /// `cycle`: its edits would make the deliverable graph cyclic.
+    pub proposal_dropped: String,
 }
 
 impl ReviewReport {
@@ -426,6 +438,7 @@ impl ReviewReport {
             question_count: 0,
             edge_coverage: ReviewCoverage::default(),
             critical_path: Vec::new(),
+            diagnostics: Vec::new(),
         }
     }
 }
@@ -617,6 +630,8 @@ pub async fn review(
         .sort_by(|a, b| (a.kind, &a.ids).cmp(&(b.kind, &b.ids)));
 
     let base_issues = lint_issues(&report.lint);
+    let (drafts, dropped) = drop_cyclic(graph, drafts);
+    report.diagnostics = dropped;
     report.proposals = drafts
         .into_iter()
         .filter_map(|d| verify(graph, &sim_req, &base_issues, base_makespan, d))
@@ -1531,6 +1546,27 @@ fn lint_issues(report: &LintReport) -> HashSet<(String, Vec<String>)> {
         .collect()
 }
 
+/// Split off every draft whose edits would introduce a cycle: the
+/// deliverable graph is always a DAG (#151), so those never reach
+/// verification and are reported as `proposal_dropped: "cycle"`.
+fn drop_cyclic(graph: &PlanGraph, drafts: Vec<Draft>) -> (Vec<Draft>, Vec<ReviewDiagnostic>) {
+    let mut dropped = Vec::new();
+    let kept = drafts
+        .into_iter()
+        .filter(|d| {
+            let cyclic = crate::optimize::introduces_cycle(graph, &d.edits);
+            if cyclic {
+                dropped.push(ReviewDiagnostic {
+                    proposal_id: d.id.clone(),
+                    proposal_dropped: "cycle".to_string(),
+                });
+            }
+            !cyclic
+        })
+        .collect();
+    (kept, dropped)
+}
+
 fn verify(
     graph: &PlanGraph,
     sim_req: &SimulateRequest,
@@ -1774,5 +1810,45 @@ mod tests {
         let mut reversed = ds.clone();
         reversed.reverse();
         assert_eq!(id_pairs(&ds), id_pairs(&reversed));
+    }
+}
+
+#[cfg(test)]
+mod proposal_cycle_guard_tests {
+    use super::*;
+
+    fn chain() -> PlanGraph {
+        serde_json::from_value(json!({"deliverables": [
+            {"id": "a", "owned_files": ["a.rs"], "prerequisites": []},
+            {"id": "b", "owned_files": ["b.rs"], "prerequisites": ["a"]}
+        ]}))
+        .expect("valid graph")
+    }
+
+    fn draft(id: &str, edits: Vec<GraphEdit>) -> Draft {
+        Draft {
+            id: id.to_string(),
+            kind: FindingKind::MissingDependency,
+            edits,
+            cost: 0.0,
+            rationale: String::new(),
+        }
+    }
+
+    #[test]
+    fn cyclic_review_proposal_is_dropped_with_a_cycle_diagnostic() {
+        let back_edge = vec![GraphEdit::AddEdge {
+            from: "b".into(),
+            to: "a".into(),
+            consumes: None,
+        }];
+        let (_, dropped) = drop_cyclic(&chain(), vec![draft("missing:b->a", back_edge)]);
+        assert_eq!(
+            dropped,
+            vec![ReviewDiagnostic {
+                proposal_id: "missing:b->a".into(),
+                proposal_dropped: "cycle".into(),
+            }]
+        );
     }
 }

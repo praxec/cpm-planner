@@ -3,11 +3,12 @@
 //! milestones.
 
 use cpm_planner::edits::{GraphEdit, apply_edits};
+use cpm_planner::lint::{LintFinding, Severity};
 use cpm_planner::optimize::{
-    OptimizeKind, OptimizeProposal, OptimizeReport, OptimizeRequest, RejectedCandidate, optimize,
-    validate_edits,
+    OptimizeKind, OptimizeProposal, OptimizeReport, OptimizeRequest, RejectedCandidate,
+    introduces_cycle, optimize, optimize_with_findings, validate_edits,
 };
-use cpm_planner::plan::{PlanGraph, PlannerError};
+use cpm_planner::plan::{PlanGraph, PlannerError, Relation};
 use cpm_planner::resource_schedule::ScheduleRequest;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -601,4 +602,375 @@ fn caller_edits_that_lengthen_the_schedule_are_rejected() {
         hours: 9.0,
     }];
     assert!(rejected_edits(&g, edits).contains("makespan grows by 6 h"));
+}
+
+// ------------------------------------------------- DAG guard (#151)
+
+/// `a -> x -> b`, and `a`/`b` share an owner and a file: merging them would
+/// fold `x` into a cycle.
+fn transitive_pair_plan() -> PlanGraph {
+    graph(json!([
+        {"id": "a", "owned_files": ["src/stub.rs"], "prerequisites": [],
+         "estimated_effort_hours": 1.0,
+         "metadata": {"owner": "alice", "artifact": "stub in src/stub.rs"}},
+        {"id": "x", "owned_files": ["src/x.rs"],
+         "prerequisites": [{"id": "a", "consumes": "stub signature in src/stub.rs"}],
+         "estimated_effort_hours": 2.0, "metadata": {"owner": "bob", "artifact": "x module"}},
+        {"id": "b", "owned_files": ["src/stub.rs", "src/b.rs"],
+         "prerequisites": [{"id": "x", "consumes": "x module api"}],
+         "estimated_effort_hours": 2.0,
+         "metadata": {"owner": "alice", "artifact": "real stub body"}},
+        {"id": "done", "milestone": true, "owned_files": [],
+         "prerequisites": [{"id": "b", "consumes": "real stub body merged"}]}
+    ]))
+}
+
+#[test]
+fn merge_is_never_generated_for_a_pair_joined_through_another_deliverable() {
+    let report = run(&transitive_pair_plan());
+    let ids: Vec<&str> = report
+        .proposals
+        .iter()
+        .map(|p| p.id.as_str())
+        .chain(report.rejected.iter().map(|r| r.id.as_str()))
+        .collect();
+    assert!(!ids.contains(&"merge:a+b"), "{ids:?}");
+}
+
+#[test]
+fn introduces_cycle_detects_a_back_edge() {
+    let edits = vec![GraphEdit::AddEdge {
+        from: "b".into(),
+        to: "a".into(),
+        consumes: None,
+    }];
+    assert!(introduces_cycle(&transitive_pair_plan(), &edits));
+}
+
+#[test]
+fn introduces_cycle_accepts_an_edge_removal() {
+    let edits = vec![GraphEdit::RemoveEdge {
+        from: "a".into(),
+        to: "x".into(),
+    }];
+    assert!(!introduces_cycle(&transitive_pair_plan(), &edits));
+}
+
+// --------------------------------- lint-code proposal sources (#155, #163)
+
+fn finding(code: &str, ids: &[&str]) -> LintFinding {
+    LintFinding {
+        code: code.to_string(),
+        severity: Severity::Warning,
+        message: format!("{code} (test)"),
+        ids: ids.iter().map(|s| (*s).to_string()).collect(),
+        path: None,
+    }
+}
+
+fn run_with(g: &PlanGraph, findings: Vec<LintFinding>) -> OptimizeReport {
+    optimize_with_findings(g, &OptimizeRequest::default(), findings).expect("optimize")
+}
+
+/// `report` waits on `ingest` with specific-sounding `consumes` text that
+/// today's lint accepts.
+fn specific_edge_plan() -> PlanGraph {
+    graph(json!([
+        {"id": "ingest", "owned_files": ["src/ingest.rs"], "prerequisites": [],
+         "estimated_effort_hours": 2.0,
+         "metadata": {"owner": "alice", "artifact": "ingest module"}},
+        {"id": "report", "owned_files": ["src/report.rs"],
+         "prerequisites": [{"id": "ingest", "consumes": "ingest merged into the integration branch"}],
+         "estimated_effort_hours": 3.0,
+         "metadata": {"owner": "alice", "artifact": "report module"}},
+        {"id": "done", "milestone": true, "owned_files": [],
+         "prerequisites": [{"id": "report", "consumes": "report module merged"}]}
+    ]))
+}
+
+#[test]
+fn edge_artifact_unresolved_yields_a_false_dependency_proposal() {
+    let report = run_with(
+        &specific_edge_plan(),
+        vec![finding("EDGE_ARTIFACT_UNRESOLVED", &["report", "ingest"])],
+    );
+    assert!(
+        proposal(&report, "false_dependency:ingest->report").is_some(),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn copied_producer_artifact_yields_a_false_dependency_proposal() {
+    let report = run_with(
+        &specific_edge_plan(),
+        vec![finding("COPIED_PRODUCER_ARTIFACT", &["report", "ingest"])],
+    );
+    assert!(
+        proposal(&report, "false_dependency:ingest->report").is_some(),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn branch_base_edge_yields_a_false_dependency_proposal() {
+    let report = run_with(
+        &specific_edge_plan(),
+        vec![finding("BRANCH_BASE_EDGE", &["report", "ingest"])],
+    );
+    assert!(
+        proposal(&report, "false_dependency:ingest->report").is_some(),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn edge_finding_ids_in_producer_first_order_still_name_the_edge() {
+    let report = run_with(
+        &specific_edge_plan(),
+        vec![finding("BRANCH_BASE_EDGE", &["ingest", "report"])],
+    );
+    assert!(
+        proposal(&report, "false_dependency:ingest->report").is_some(),
+        "{report:?}"
+    );
+}
+
+/// `a -> b -> c`, each edge naming a branch base.
+fn branch_chain_plan() -> PlanGraph {
+    graph(json!([
+        {"id": "a", "owned_files": ["src/a.rs"], "prerequisites": [],
+         "estimated_effort_hours": 2.0, "metadata": {"artifact": "module a"}},
+        {"id": "b", "owned_files": ["src/b.rs"],
+         "prerequisites": [{"id": "a", "consumes": "a merged into the integration branch"}],
+         "estimated_effort_hours": 2.0, "metadata": {"artifact": "module b"}},
+        {"id": "c", "owned_files": ["src/c.rs"],
+         "prerequisites": [{"id": "b", "consumes": "builds on the integrated chain"}],
+         "estimated_effort_hours": 2.0, "metadata": {"artifact": "module c"}},
+        {"id": "done", "milestone": true, "owned_files": [],
+         "prerequisites": [{"id": "c", "consumes": "module c shipped"}]}
+    ]))
+}
+
+#[test]
+fn branch_base_edges_yield_a_parallel_cohort() {
+    let report = run_with(
+        &branch_chain_plan(),
+        vec![
+            finding("BRANCH_BASE_EDGE", &["b", "a"]),
+            finding("BRANCH_BASE_EDGE", &["c", "b"]),
+        ],
+    );
+    assert!(
+        proposal(&report, "parallel_cohort:a,b,c").is_some(),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn unresolved_artifact_edges_yield_no_parallel_cohort() {
+    let report = run_with(
+        &branch_chain_plan(),
+        vec![
+            finding("EDGE_ARTIFACT_UNRESOLVED", &["b", "a"]),
+            finding("EDGE_ARTIFACT_UNRESOLVED", &["c", "b"]),
+        ],
+    );
+    let cohorts = report
+        .proposals
+        .iter()
+        .map(|p| p.kind)
+        .chain(report.rejected.iter().map(|r| r.kind))
+        .filter(|k| *k == OptimizeKind::ParallelCohort)
+        .count();
+    assert_eq!(cohorts, 0);
+}
+
+/// Lanes `l1 -> l2 -> l3` caravan into `integrate`, the candidate of gate
+/// `regress`.
+fn caravan_plan() -> PlanGraph {
+    graph(json!([
+        {"id": "l1", "owned_files": ["src/l1.rs"], "prerequisites": [],
+         "estimated_effort_hours": 2.0, "metadata": {"artifact": "lane 1"}},
+        {"id": "l2", "owned_files": ["src/l2.rs"],
+         "prerequisites": [{"id": "l1", "consumes": "lane 1 module api"}],
+         "estimated_effort_hours": 2.0, "metadata": {"artifact": "lane 2"}},
+        {"id": "l3", "owned_files": ["src/l3.rs"],
+         "prerequisites": [{"id": "l2", "consumes": "lane 2 module api"}],
+         "estimated_effort_hours": 2.0, "metadata": {"artifact": "lane 3"}},
+        {"id": "integrate", "owned_files": ["src/lib.rs"],
+         "prerequisites": [{"id": "l3", "consumes": "lane 3 module api"}],
+         "estimated_effort_hours": 1.0, "metadata": {"artifact": "integrated crate"}},
+        {"id": "regress", "owned_files": [], "duration_hours": 1.0,
+         "estimated_effort_hours": 1.0,
+         "prerequisites": [{"id": "integrate", "consumes": "integrated crate"}],
+         "metadata": {"kind": "gate", "candidate": "integrate",
+                      "artifact": "full regression green"}},
+        {"id": "done", "milestone": true, "owned_files": [],
+         "prerequisites": [{"id": "regress", "consumes": "regression report"}]}
+    ]))
+}
+
+fn caravan_report() -> OptimizeReport {
+    run_with(
+        &caravan_plan(),
+        vec![finding("FAN_IN_CARAVAN", &["l1", "l2", "l3"])],
+    )
+}
+
+#[test]
+fn fan_in_caravan_yields_a_fan_in_union_proposal() {
+    let report = caravan_report();
+    assert!(
+        proposal(&report, "fan_in_union:l1,l2,l3=>integrate").is_some(),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn fan_in_union_points_every_lane_at_the_integration_candidate() {
+    let report = caravan_report();
+    let p = proposal(&report, "fan_in_union:l1,l2,l3=>integrate").expect("proposal");
+    let mut prereqs = prereq_ids(&applied(&caravan_plan(), p), "integrate");
+    prereqs.sort();
+    assert_eq!(prereqs, ["l1", "l2", "l3"]);
+}
+
+#[test]
+fn fan_in_union_removes_the_chain_edges() {
+    let report = caravan_report();
+    let p = proposal(&report, "fan_in_union:l1,l2,l3=>integrate").expect("proposal");
+    let g = applied(&caravan_plan(), p);
+    assert!(prereq_ids(&g, "l2").is_empty() && prereq_ids(&g, "l3").is_empty());
+}
+
+#[test]
+fn fan_in_union_shortens_the_makespan() {
+    let report = caravan_report();
+    let p = proposal(&report, "fan_in_union:l1,l2,l3=>integrate").expect("proposal");
+    assert_eq!(p.deltas.makespan_hours, -4.0);
+}
+
+// ---------------------------------------- relationship type (#160)
+
+fn available_at_plan(available_at: Option<f64>) -> PlanGraph {
+    let mut contract = json!({"id": "contract", "owned_files": ["src/api.rs"], "prerequisites": [],
+        "estimated_effort_hours": 4.0, "metadata": {"artifact": "api draft then final"}});
+    if let Some(f) = available_at {
+        contract["metadata"]["available_at"] = json!(f);
+    }
+    graph(json!([
+        contract,
+        {"id": "client", "owned_files": ["src/client.rs"],
+         "prerequisites": [{"id": "contract", "consumes": "api draft in src/api.rs"}],
+         "estimated_effort_hours": 4.0, "metadata": {"artifact": "client"}},
+        {"id": "done", "milestone": true, "owned_files": [],
+         "prerequisites": [{"id": "client", "consumes": "client shipped"},
+                           {"id": "contract", "consumes": "final api"}]}
+    ]))
+}
+
+fn candidate_edits(report: &OptimizeReport, id: &str) -> Option<Vec<GraphEdit>> {
+    proposal(report, id)
+        .map(|p| p.edits.clone())
+        .or_else(|| rejection(report, id).map(|r| r.edits.clone()))
+}
+
+#[test]
+fn available_at_yields_a_start_to_start_edge_with_lag() {
+    let report = run(&available_at_plan(Some(0.5)));
+    assert_eq!(
+        candidate_edits(&report, "relationship_type:contract->client"),
+        Some(vec![GraphEdit::SetEdge {
+            from: "contract".into(),
+            to: "client".into(),
+            relation: Some(Relation::Ss),
+            lag_hours: Some(2.0),
+        }])
+    );
+}
+
+#[test]
+fn no_available_at_yields_no_relationship_type_candidate() {
+    let report = run(&available_at_plan(None));
+    assert_eq!(
+        candidate_edits(&report, "relationship_type:contract->client"),
+        None
+    );
+}
+
+// ------------------------------------------------ pool route (#161)
+
+/// `side` runs beside the 6 h `long` on pool `frontier` and could move to
+/// `worker` (`worker_hours`, cost 2 instead of 10). `long` sits on
+/// `long_pool`.
+fn pool_plan(worker_hours: f32, long_pool: &str) -> PlanGraph {
+    graph(json!([
+        {"id": "long", "owned_files": ["src/long.rs"], "prerequisites": [],
+         "duration_hours": 6.0, "estimated_effort_hours": 6.0,
+         "metadata": {"owner": long_pool, "artifact": "long module"}},
+        {"id": "side", "owned_files": ["src/side.rs"], "prerequisites": [],
+         "duration_hours": 2.0, "estimated_effort_hours": 2.0,
+         "metadata": {"owner": "frontier", "artifact": "side module", "modes": [
+             {"pool": "frontier", "duration_hours": 2.0, "cost": 10.0},
+             {"pool": "worker", "duration_hours": worker_hours, "cost": 2.0}]}},
+        {"id": "done", "milestone": true, "owned_files": [],
+         "prerequisites": [{"id": "long", "consumes": "long module"},
+                           {"id": "side", "consumes": "side module"}]}
+    ]))
+}
+
+fn leveled(g: &PlanGraph) -> OptimizeReport {
+    let req = OptimizeRequest {
+        schedule: Some(ScheduleRequest {
+            capacities: BTreeMap::from([
+                ("frontier".to_string(), 1),
+                ("worker".to_string(), 1),
+                ("human".to_string(), 1),
+            ]),
+            resource_key: "owner".to_string(),
+            project_buffer_pct: 25.0,
+        }),
+        max_proposals: None,
+    };
+    optimize(g, &req).expect("optimize")
+}
+
+#[test]
+fn cheaper_pool_within_free_float_yields_a_pool_route() {
+    let report = leveled(&pool_plan(4.0, "human"));
+    assert!(
+        proposal(&report, "pool_route:side@worker").is_some(),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn pool_route_sets_the_pool_and_the_mode_duration() {
+    let report = leveled(&pool_plan(4.0, "human"));
+    let p = proposal(&report, "pool_route:side@worker").expect("proposal");
+    let side = deliverable(&applied(&pool_plan(4.0, "human"), p), "side").clone();
+    assert_eq!(
+        (side.metadata["owner"].clone(), side.duration_hours),
+        (json!("worker"), Some(4.0))
+    );
+}
+
+#[test]
+fn pool_route_reports_the_mode_cost_saving() {
+    let report = leveled(&pool_plan(4.0, "human"));
+    let p = proposal(&report, "pool_route:side@worker").expect("proposal");
+    assert_eq!(p.deltas.mode_cost, Some(-8.0));
+}
+
+#[test]
+fn pool_route_beyond_the_free_float_is_rejected_with_the_reason() {
+    let report = leveled(&pool_plan(8.0, "human"));
+    assert!(reasons(&report, "pool_route:side@worker").contains("free float"));
+}
+
+#[test]
+fn pool_route_whose_target_queue_lengthens_the_schedule_is_rejected() {
+    let report = leveled(&pool_plan(3.0, "worker"));
+    assert!(reasons(&report, "pool_route:side@worker").contains("makespan grows"));
 }

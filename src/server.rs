@@ -45,6 +45,7 @@
 //! | `plan.explain`           | [`crate::explain::explain`]   |
 //! | `plan.optimize`          | [`crate::optimize::optimize`] |
 //! | `plan.refresh_evidence`  | [`Planner::refresh_evidence`] |
+//! | `plan.crash`             | [`crate::crash::crash`]       |
 //!
 //! # Plan review
 //!
@@ -157,6 +158,7 @@ pub const TOOL_OVERVIEW: &str = "plan.overview";
 pub const TOOL_EXPLAIN: &str = "plan.explain";
 pub const TOOL_OPTIMIZE: &str = "plan.optimize";
 pub const TOOL_REFRESH_EVIDENCE: &str = "plan.refresh_evidence";
+pub const TOOL_CRASH: &str = "plan.crash";
 
 /// Most `plan.review` calls running at once; further calls wait for a slot.
 /// Each review is one billed OpenRouter request plus up to 65 simulates.
@@ -193,6 +195,7 @@ pub const PLAN_TOOL_NAMES: &[&str] = &[
     TOOL_EXPLAIN,
     TOOL_OPTIMIZE,
     TOOL_REFRESH_EVIDENCE,
+    TOOL_CRASH,
 ];
 
 // ---------------------------------------------------------------------------
@@ -754,6 +757,39 @@ struct OptimizeToolArgs {
     project_buffer_pct: Option<f32>,
     #[serde(default)]
     max_proposals: Option<usize>,
+}
+
+/// `plan.crash`: the graph selector, the target, optional levelling and
+/// calendar inputs, and the near-critical threshold (#162).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CrashToolArgs {
+    #[serde(default)]
+    graph: Option<PlanGraph>,
+    #[serde(default)]
+    plan_id: Option<String>,
+    #[serde(default)]
+    plan: Option<String>,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    target_hours: Option<f32>,
+    #[serde(default)]
+    target_finish: Option<DateTime<Utc>>,
+    #[serde(default)]
+    capacities: Option<std::collections::BTreeMap<String, u32>>,
+    #[serde(default)]
+    resource_key: Option<String>,
+    #[serde(default)]
+    project_buffer_pct: Option<f32>,
+    #[serde(default, alias = "calendar")]
+    calendars: Option<Value>,
+    #[serde(default)]
+    start: Option<DateTime<Utc>>,
+    #[serde(default)]
+    near_critical_hours: Option<f32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1824,7 +1860,11 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                  provider or network call; provide exactly one of graph, plan_id, or \
                  path). Proposes plan.fork edit lists that make the plan shorter, \
                  cheaper or simpler: merge (same-owner deliverables sharing a file), \
-                 false_dependency, parallel_cohort, gate_consolidation and gate_bypass. \
+                 false_dependency, parallel_cohort, gate_consolidation, gate_bypass, \
+                 relationship_type (fs to ss + lag from metadata.available_at), \
+                 fan_in_union (FAN_IN_CARAVAN) and pool_route (a cheaper \
+                 metadata.modes pool within free float); no candidate ever makes \
+                 the graph cyclic. \
                  Each proposal is checked by lint, the schedule and simulate, keeps \
                  every acceptance criterion, gate, milestone, approval, interface \
                  contract and owned file, never lengthens the makespan (the leveled one \
@@ -1881,6 +1921,46 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                     "expected_latest": { "type": "string", "description": "Compare-and-set: the newest evidence identity digest you last saw (previous_identity/latest_identity of an earlier response), or \"none\"." }
                 })),
                 "required": ["deliverable_id", "caller_id", "action", "reason"]
+            })),
+        ),
+        Tool::new(
+            Cow::Borrowed(TOOL_CRASH),
+            Cow::Borrowed(
+                "Offline, deterministic least-cost crashing across executor pools \
+                 (read-only; no model or network call). Deliverables declare \
+                 alternative modes in metadata.modes [{pool, duration_hours?, \
+                 estimate?, cost}] (cost unit: metadata.cost_unit, default \"units\"). \
+                 Every crashable deliverable starts in its cheapest mode; then, while the \
+                 makespan (levelled with capacities) misses the target, the critical or \
+                 near-critical deliverable with the least cost slope (Δcost / \
+                 Δduration) moves to a faster mode, kept only when the re-levelled \
+                 makespan shrinks (a crash that saturates a pool is rejected and \
+                 reported). Manual, gate, contract, milestone and child-plan \
+                 deliverables never change. Provide exactly one of graph, plan_id, \
+                 plan (line name) or path, and exactly one of target_hours or \
+                 target_finish (RFC 3339, needs start). Returns {target_hours, met, \
+                 makespan, cost, cost_unit, assignment, curve (time-cost points), \
+                 rejected, edits}; edits feed plan.fork unchanged. A graph that does \
+                 not simulate is INVALID_GRAPH:; malformed modes are INVALID_VALUE:.",
+            ),
+            schema_object(json!({
+                "type": "object",
+                "properties": {
+                    "graph": graph_selector_schema(),
+                    "plan_id": plan_id_schema(),
+                    "plan": { "type": "string", "description": "Plan line name; its selected variant is crashed." },
+                    "project": { "type": "string", "description": "Project of plan; defaults to the discovered root." },
+                    "path": path_schema(),
+                    "target_hours": { "type": "number", "minimum": 0, "description": "Makespan to reach, hours (wall-clock hours from start with calendars)." },
+                    "target_finish": { "type": "string", "format": "date-time", "description": "RFC 3339 finish to reach; requires start." },
+                    "capacities": capacities_schema(),
+                    "resource_key": { "type": "string", "description": "Metadata key naming a deliverable's pool (default \"owner\"); requires capacities." },
+                    "project_buffer_pct": { "type": "number", "minimum": 0, "maximum": 100, "description": "Project buffer percentage (default 25); requires capacities." },
+                    "calendars": schedule_calendar_schema(),
+                    "start": schedule_start_schema(),
+                    "near_critical_hours": { "type": "number", "minimum": 0, "description": "Total float up to which a deliverable may be crashed (default 10% of the CPM makespan)." }
+                },
+                "additionalProperties": false
             })),
         ),
     ]
@@ -1956,7 +2036,7 @@ impl ReviewJudge {
     }
 }
 
-/// MCP server façade exposing a [`BasicCpmPlanner`] over twenty-nine tools.
+/// MCP server façade exposing a [`BasicCpmPlanner`] over thirty tools.
 #[derive(Clone)]
 pub struct PlanServer {
     planner: Arc<BasicCpmPlanner>,
@@ -2321,6 +2401,7 @@ impl PlanServer {
             TOOL_EXPLAIN => self.handle_explain(args).await,
             TOOL_OPTIMIZE => self.handle_optimize(args).await,
             TOOL_REFRESH_EVIDENCE => self.handle_refresh_evidence(args).await,
+            TOOL_CRASH => self.handle_crash(args).await,
             other => Err(McpError::invalid_params(
                 format!(
                     "Unknown tool '{other}'. Available: {}.",
@@ -3013,6 +3094,94 @@ impl PlanServer {
         to_value(&report)
     }
 
+    /// `plan.crash`: offline and deterministic (#162). Params are checked
+    /// first (`invalid_params`); a graph that does not simulate is
+    /// `INVALID_GRAPH`, as from `plan.simulate`.
+    async fn handle_crash(&self, args: Value) -> Result<Value, McpError> {
+        let parsed: CrashToolArgs = parse_args(args)?;
+        let target_hours = match (parsed.target_hours, parsed.target_finish) {
+            (Some(hours), None) => hours,
+            (None, Some(finish)) => {
+                let Some(start) = parsed.start else {
+                    return Err(McpError::invalid_params(
+                        "target_finish requires start",
+                        None,
+                    ));
+                };
+                (finish - start).num_milliseconds() as f32 / 3_600_000.0
+            }
+            _ => {
+                return Err(McpError::invalid_params(
+                    "provide exactly one of target_hours or target_finish",
+                    None,
+                ));
+            }
+        };
+        if !target_hours.is_finite() || target_hours < 0.0 {
+            return Err(McpError::invalid_params(
+                "the target must be finite and not before start",
+                None,
+            ));
+        }
+        if parsed
+            .near_critical_hours
+            .is_some_and(|n| !n.is_finite() || n < 0.0)
+        {
+            return Err(McpError::invalid_params(
+                "near_critical_hours must be finite and >= 0",
+                None,
+            ));
+        }
+        let schedule = leveling_request(
+            parsed.capacities,
+            parsed.resource_key,
+            parsed.project_buffer_pct,
+        )?;
+        if parsed.calendars.is_some() && schedule.is_none() {
+            return Err(McpError::invalid_params(
+                "calendars require capacities",
+                None,
+            ));
+        }
+        let calendar = self.schedule_calendar(parsed.calendars, parsed.start)?;
+        let graph = match parsed.plan {
+            Some(name) => {
+                if parsed.graph.is_some() || parsed.plan_id.is_some() || parsed.path.is_some() {
+                    return Err(McpError::invalid_params(
+                        "provide exactly one of graph, plan_id, plan, or path",
+                        None,
+                    ));
+                }
+                let plan_id = self
+                    .resolve_plan_selector(None, Some(name), false, parsed.project)
+                    .await?;
+                self.planner
+                    .get_plan(&plan_id)
+                    .await
+                    .map_err(planner_error_to_mcp)?
+                    .graph
+            }
+            None if parsed.project.is_some() => {
+                return Err(McpError::invalid_params(
+                    "project applies only to plan",
+                    None,
+                ));
+            }
+            None => {
+                self.resolve_graph(parsed.graph, parsed.plan_id, parsed.path)
+                    .await?
+            }
+        };
+        let request = crate::crash::CrashRequest {
+            target_hours,
+            schedule,
+            near_critical_hours: parsed.near_critical_hours,
+        };
+        let report =
+            run_blocking(move || crate::crash::crash(&graph, &request, calendar.as_ref())).await?;
+        to_value(&report)
+    }
+
     /// `plan.review`. Params are range-checked first (`invalid_params`).
     /// At most [`MAX_CONCURRENT_REVIEWS`] run at once (later calls wait).
     /// The whole review runs on the blocking pool, with the runtime handle
@@ -3330,7 +3499,7 @@ impl ServerHandler for PlanServer {
             Implementation::new(self.server_name.clone(), self.server_version.clone());
         server_info.title = Some("cpm-planner".to_string());
         server_info.description = Some(
-            "MCP server exposing the open-source Praxec CPM planner via twenty-nine tools."
+            "MCP server exposing the open-source Praxec CPM planner via thirty tools."
                 .to_string(),
         );
 
@@ -3432,7 +3601,7 @@ fn planner_error_to_mcp(err: PlannerError) -> McpError {
 fn instructions() -> &'static str {
     r#"This is the cpm-planner MCP server — the open-source CPM planner.
 
-Tools (twenty-nine total, all in the `plan` namespace):
+Tools (thirty total, all in the `plan` namespace):
   Selectors (plan.status, plan.get, plan.ev, plan.snapshot, plan.baseline,
   plan.overview, plan.explain, plan.acquire_cohort, plan.heartbeat,
   plan.mark_status, plan.accept, plan.refresh_evidence and
@@ -3485,7 +3654,8 @@ Tools (twenty-nine total, all in the `plan` namespace):
   plan.overview        — read-only, deterministic one-call snapshot at as_of (default now) joining plan.status, plan.get and plan.ev with each deliverable's evidence status: counts, EV headline, critical path with remaining hours, milestones, ready work (action acquire/accept/operator, file_conflicts), blocked work (class and root blockers), leases, attention and stale evidence; detail brief|full, limit 1..1000, filter {owner, milestone}, evidence_target (an identity, INVALID_EVIDENCE when malformed), format json (default) or markdown ({format, markdown})
   plan.explain         — read-only, deterministic: for deliverable_id, why it is not moving (state, blocker class, root blockers, driving chain) and what completing it unlocks (unlocks, milestones fed with slack, critical_path_impact); always next_work in classes ready_critical, ready_slack, blocked_dependency, blocked_manual, blocked_external, blocked_gate, file_conflicting; as_of, limit 1..1000 (default 10), format json or markdown
   plan.refresh_evidence — append-only evidence lifecycle of a Complete deliverable (no lease, no reopen, no definition change): action refresh records re-verified evidence (a record, checked like a closing record), action invalidate withdraws the newest so gates naming it as metadata.candidate refuse to close until a refresh; the same refresh or invalidation again is a no-op (changed: false); expected_latest is a compare-and-set on the newest identity digest ("none" for none, else EVIDENCE_CONFLICT); returns changed, evidence_recorded, previous_identity, latest_identity, status, stale_consumers and next_action
-  plan.optimize        — offline, deterministic optimization (graph, plan_id or path; optional capacities/resource_key/project_buffer_pct and max_proposals, default 32): proposes plan.fork edit lists (merge, false_dependency, parallel_cohort, gate_consolidation, gate_bypass), each checked by lint, schedule and simulate, preserving acceptance criteria, gates, milestones, approvals, contracts and owned files, never lengthening the makespan or adding effort, ranked by score, with rejected candidates and their reasons; no model or network call; INVALID_GRAPH when the graph does not simulate
+  plan.optimize        — offline, deterministic optimization (graph, plan_id or path; optional capacities/resource_key/project_buffer_pct and max_proposals, default 32): proposes plan.fork edit lists (merge, false_dependency, parallel_cohort, gate_consolidation, gate_bypass, relationship_type, fan_in_union, pool_route; never a cyclic one), each checked by lint, schedule and simulate, preserving acceptance criteria, gates, milestones, approvals, contracts and owned files, never lengthening the makespan or adding effort, ranked by score, with rejected candidates and their reasons; no model or network call; INVALID_GRAPH when the graph does not simulate
+  plan.crash           — offline, deterministic least-cost crashing (graph, plan_id, plan or path; target_hours or target_finish with start; optional capacities/resource_key/project_buffer_pct, calendars, start, near_critical_hours): deliverables with metadata.modes [{pool, duration_hours?, estimate?, cost}] start in their cheapest mode, then the critical or near-critical one with the least cost slope moves to a faster mode while the re-levelled makespan shrinks, until the target is met; returns met, makespan, cost, cost_unit, assignment, the time-cost curve, rejected steps and plan.fork edits; manual, gate, contract, milestone and child-plan deliverables never change
   plan.submit with a `name` (optional `project`/`variant`, variant defaults to "main") registers a named variant instead of an unnamed plan
   plan.lint, plan.simulate, plan.optimize and plan.review take exactly one of an inline graph, a stored plan_id, or a plan-file path; plan.schedule takes graph or plan_id; plan.schedule and plan.simulate reject what plan.submit rejects, and plan.lint reports it as findings
 
