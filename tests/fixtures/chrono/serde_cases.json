@@ -145,7 +145,8 @@
   },
   {
     "input": "2026-03-02T09:00:00.Z",
-    "serde": null
+    "serde": null,
+    "error": "input contains invalid characters"
   },
   {
     "input": "2026-03-02T10:00:00+01:00",
@@ -181,7 +182,8 @@
   },
   {
     "input": "2026-03-02T10:00:00+01",
-    "serde": null
+    "serde": null,
+    "error": "premature end of input"
   },
   {
     "input": "2026-03-02T10:00:00-00:00",
@@ -209,11 +211,13 @@
   },
   {
     "input": "2026-03-02T10:00:00+24:00",
-    "serde": null
+    "serde": null,
+    "error": "input is out of range"
   },
   {
     "input": "2026-03-02T10:00:00+01:60",
-    "serde": null
+    "serde": null,
+    "error": "input is out of range"
   },
   {
     "input": "2026-03-02T10:00:00−05:00",
@@ -281,7 +285,8 @@
   },
   {
     "input": "2026-03-02T10:00:00GMT",
-    "serde": null
+    "serde": null,
+    "error": "input contains invalid characters"
   },
   {
     "input": " 2026-03-02T10:00:00Z",
@@ -301,7 +306,8 @@
   },
   {
     "input": "2026-03-02T10:00:00Z x",
-    "serde": null
+    "serde": null,
+    "error": "trailing input"
   },
   {
     "input": "2026-3-2T9:0:0Z",
@@ -321,7 +327,8 @@
   },
   {
     "input": "2026-03-02 T10:00:00Z",
-    "serde": null
+    "serde": null,
+    "error": "input contains invalid characters"
   },
   {
     "input": "2026-03-02T 10:00:00Z",
@@ -333,7 +340,8 @@
   },
   {
     "input": "2026-03-02T10:00:00 .5Z",
-    "serde": null
+    "serde": null,
+    "error": "input contains invalid characters"
   },
   {
     "input": "2026-03-02T10:00:00.5 Z",
@@ -369,19 +377,23 @@
   },
   {
     "input": "2026-03-02T10:00:61Z",
-    "serde": null
+    "serde": null,
+    "error": "input is out of range"
   },
   {
     "input": "2026-03-02T24:00:00Z",
-    "serde": null
+    "serde": null,
+    "error": "input is out of range"
   },
   {
     "input": "2026-03-02T10:60:00Z",
-    "serde": null
+    "serde": null,
+    "error": "input is out of range"
   },
   {
     "input": "2026-02-29T00:00:00Z",
-    "serde": null
+    "serde": null,
+    "error": "input is out of range"
   },
   {
     "input": "2024-02-29T00:00:00Z",
@@ -393,19 +405,23 @@
   },
   {
     "input": "2026-02-30T00:00:00Z",
-    "serde": null
+    "serde": null,
+    "error": "input is out of range"
   },
   {
     "input": "2026-13-01T00:00:00Z",
-    "serde": null
+    "serde": null,
+    "error": "input is out of range"
   },
   {
     "input": "2026-00-01T00:00:00Z",
-    "serde": null
+    "serde": null,
+    "error": "input is out of range"
   },
   {
     "input": "2026-03-00T00:00:00Z",
-    "serde": null
+    "serde": null,
+    "error": "input is out of range"
   },
   {
     "input": "0000-01-01T00:00:00Z",
@@ -473,34 +489,165 @@
   },
   {
     "input": "20260-03-02T10:00:00Z",
-    "serde": null
+    "serde": null,
+    "error": "input contains invalid characters"
   },
   {
     "input": "2026-03-02T09:00Z",
-    "serde": null
+    "serde": null,
+    "error": "input contains invalid characters"
   },
   {
     "input": "2026-03-02",
-    "serde": null
+    "serde": null,
+    "error": "premature end of input"
   },
   {
     "input": "2026-03-02T09:00:00",
-    "serde": null
+    "serde": null,
+    "error": "premature end of input"
   },
   {
     "input": "2026-03-02T09:00:00+01:00[Europe/Paris]",
-    "serde": null
+    "serde": null,
+    "error": "trailing input"
   },
   {
     "input": "2026-03-02T09:00:00,5Z",
-    "serde": null
+    "serde": null,
+    "error": "input contains invalid characters"
   },
   {
     "input": "",
-    "serde": null
+    "serde": null,
+    "error": "premature end of input"
   },
   {
     "input": "now",
-    "serde": null
+    "serde": null,
+    "error": "input contains invalid characters"
+  },
+  {
+    "input": "2026-03-02x",
+    "serde": null,
+    "error": "input contains invalid characters"
+  },
+  {
+    "input": "2026-03-02T",
+    "serde": null,
+    "error": "premature end of input"
+  },
+  {
+    "input": "2026-03-02T10:00:00.",
+    "serde": null,
+    "error": "premature end of input"
+  },
+  {
+    "input": "2026-03-02T10:00:00+0",
+    "serde": null,
+    "error": "premature end of input"
+  },
+  {
+    "input": "2026-03-02T10:00:00+ab:00",
+    "serde": null,
+    "error": "input contains invalid characters"
+  },
+  {
+    "input": "2026-03-02T10:00:00+01:ab",
+    "serde": null,
+    "error": "input contains invalid characters"
+  },
+  {
+    "input": "2026-03-02T10:00:00+01:6",
+    "serde": null,
+    "error": "premature end of input"
+  },
+  {
+    "input": "2026-03-02T10:00:00+01:7x",
+    "serde": null,
+    "error": "input contains invalid characters"
+  },
+  {
+    "input": "2026-03-02T10:00:00 UTCx",
+    "serde": null,
+    "error": "trailing input"
+  },
+  {
+    "input": "2026-03-02T10:00:00-",
+    "serde": null,
+    "error": "premature end of input"
+  },
+  {
+    "input": "99999999999999999999-01-01T00:00:00Z",
+    "serde": null,
+    "error": "input contains invalid characters"
+  },
+  {
+    "input": "+99999999999999999999-01-01T00:00:00Z",
+    "serde": null,
+    "error": "input is out of range"
+  },
+  {
+    "input": "+3000000000-01-01T00:00:00Z",
+    "serde": null,
+    "error": "input is out of range"
+  },
+  {
+    "input": "+262144-01-01T00:00:00Z",
+    "serde": null,
+    "error": "input is out of range"
+  },
+  {
+    "input": "-262144-01-01T00:00:00Z",
+    "serde": null,
+    "error": "input is out of range"
+  },
+  {
+    "input": "2026-03-02T10:00:00　Z",
+    "serde": "2026-03-02T10:00:00Z",
+    "rfc3339": "2026-03-02T10:00:00+00:00",
+    "display": "2026-03-02 10:00:00 UTC",
+    "debug": "2026-03-02T10:00:00Z",
+    "micros": 1772445600000000
+  },
+  {
+    "input": "2026-03-02T10:00:00+99:00",
+    "serde": null,
+    "error": "input is out of range"
+  },
+  {
+    "input": "2026-03-02T10:00:00-23:59",
+    "serde": "2026-03-03T09:59:00Z",
+    "rfc3339": "2026-03-03T09:59:00+00:00",
+    "display": "2026-03-03 09:59:00 UTC",
+    "debug": "2026-03-03T09:59:00Z",
+    "micros": 1772531940000000
+  },
+  {
+    "input": 5,
+    "serde": null,
+    "error": "invalid type: integer `5`, expected an RFC 3339 formatted date and time string"
+  },
+  {
+    "input": null,
+    "serde": null,
+    "error": "invalid type: null, expected an RFC 3339 formatted date and time string"
+  },
+  {
+    "input": true,
+    "serde": null,
+    "error": "invalid type: boolean `true`, expected an RFC 3339 formatted date and time string"
+  },
+  {
+    "input": {},
+    "serde": null,
+    "error": "invalid type: map, expected an RFC 3339 formatted date and time string"
+  },
+  {
+    "input": [
+      "x"
+    ],
+    "serde": null,
+    "error": "invalid type: sequence, expected an RFC 3339 formatted date and time string"
   }
 ]

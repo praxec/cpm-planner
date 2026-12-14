@@ -1,4 +1,4 @@
 {
   "format": "markdown",
-  "markdown": "# Explain: chrono/main\n\n`plan_342dd345d7e344b7b8390b39df73bf1b` rev 2 · as of 2026-03-02T09:00:00+00:00\n\n## `docs`\n\nready: acquire\nCompleting it unlocks `notes`.\nOn the critical path: each hour it slips moves the plan finish by an hour.\n\n## Next work\n\n- **Ready, critical** (1): `docs` acquire\n- **Ready, with slack** (2): `polish` acquire; `signoff` accept\n- **Blocked, dependency** (1): `notes` ← `docs`\n"
+  "markdown": "# Explain: chrono/main\n\n`plan_b9c94da1cb7a4fee90f747795d8a91bd` rev 2 · as of 2026-03-02T09:00:00+00:00\n\n## `docs`\n\nready: acquire\nCompleting it unlocks `notes`.\nOn the critical path: each hour it slips moves the plan finish by an hour.\n\n## Next work\n\n- **Ready, critical** (1): `docs` acquire\n- **Ready, with slack** (2): `polish` acquire; `signoff` accept\n- **Blocked, dependency** (1): `notes` ← `docs`\n"
 }

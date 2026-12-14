@@ -623,15 +623,39 @@ const SERDE_INPUTS: &[&str] = &[
     "2026-03-02T09:00:00,5Z",
     "",
     "now",
+    "2026-03-02x",
+    "2026-03-02T",
+    "2026-03-02T10:00:00.",
+    "2026-03-02T10:00:00+0",
+    "2026-03-02T10:00:00+ab:00",
+    "2026-03-02T10:00:00+01:ab",
+    "2026-03-02T10:00:00+01:6",
+    "2026-03-02T10:00:00+01:7x",
+    "2026-03-02T10:00:00 UTCx",
+    "2026-03-02T10:00:00-",
+    "99999999999999999999-01-01T00:00:00Z",
+    "+99999999999999999999-01-01T00:00:00Z",
+    "+3000000000-01-01T00:00:00Z",
+    "+262144-01-01T00:00:00Z",
+    "-262144-01-01T00:00:00Z",
+    "2026-03-02T10:00:00\u{3000}Z",
+    "2026-03-02T10:00:00+99:00",
+    "2026-03-02T10:00:00-23:59",
 ];
 
 /// For each input: chrono's serde result, or `null` when it refused it,
 /// with `to_rfc3339`, `Display` and the microsecond timestamp.
 fn chrono_serde_cases() -> String {
-    let cases: Vec<Value> = SERDE_INPUTS
-        .iter()
+    let inputs = SERDE_INPUTS.iter().map(|s| json!(s)).chain([
+        json!(5),
+        json!(null),
+        json!(true),
+        json!({}),
+        json!(["x"]),
+    ]);
+    let cases: Vec<Value> = inputs
         .map(|input| {
-            let parsed: Result<Instant, _> = serde_json::from_value(json!(input));
+            let parsed: Result<Instant, _> = serde_json::from_value(input.clone());
             match parsed {
                 Ok(t) => json!({
                     "input": input,
@@ -641,7 +665,7 @@ fn chrono_serde_cases() -> String {
                     "debug": format!("{t:?}"),
                     "micros": t.timestamp_micros(),
                 }),
-                Err(_) => json!({ "input": input, "serde": null }),
+                Err(e) => json!({ "input": input, "serde": null, "error": e.to_string() }),
             }
         })
         .collect();
