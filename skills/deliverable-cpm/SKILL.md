@@ -123,6 +123,15 @@ prerequisite on B:
   - To let a consumer start early, split the producer: a small contract deliverable the
     consumer has an interface edge to, and the implementation behind it.
 - `lag_hours` is a minimum wait after A finishes, such as a soak period.
+- **Choose the true relationship.** Finish-to-start is the default, not the rule. "B can start once
+  A's draft exists" is start-to-start plus a lag (the draft time); "B cannot finish before A" (a seam
+  check against both sides, docs that track an implementation) is finish-to-finish. Modelling either
+  as finish-to-start over-sequences the plan, stretches the critical path and invents false
+  dependencies. Relationship types and negative lags (leads) are tracked in
+  [cpm-planner#160](https://github.com/praxec/cpm-planner/issues/160).
+- **Logic review before sync.** Walk the network with the person or agent who will implement it.
+  For every edge, name the artifact the dependent consumes; an edge nobody can justify that way is
+  removed before `plan.sync`, not after it has shaped the schedule.
 
 If nothing is consumed, there is no edge. **Edges are physical hand-overs only.** "Only one
 agent is free" is not a dependency: capacity belongs in `plan.schedule`, where it can change
@@ -456,6 +465,19 @@ plan.schedule {"plan_id": "...", "capacities": {"agent": 3, "owner": 1},
 - Work that becomes ready outside its window starts at the next open, and longer work pauses at
   each close. A driving-chain step that waited for a window reports `waited_on: "calendar"` with
   `waited_on_calendar` and `calendar_wait_hours`: a handover to a person late on Friday shows here.
+- **Route by free float, not total float.** Total float is shared along a chain: moving an item
+  "with float" to a slower or cheaper pool can spend float its successors need, and saturating that
+  pool lengthens the levelled schedule. Move an item only when its levelled **free** float (slack
+  before its earliest successor) is at least the added duration plus the target pool's queue delay;
+  re-level after each move, because float changes as moves land; and keep near-critical paths (low
+  total float, high Monte Carlo criticality index) on their fast pools
+  ([cpm-planner#161](https://github.com/praxec/cpm-planner/issues/161)).
+- **Pick pools for a target date by least-cost crashing.** Each pool (commodity worker, default
+  model, frontier model, a person) is a mode with a duration and a cost. Start every item in its
+  cheapest mode; while the levelled makespan misses the target, move the critical or near-critical
+  item with the lowest cost slope (added cost per hour saved) to its next faster mode, re-level, and
+  keep the move only if the makespan shrinks. The (makespan, cost) points form the time-cost curve
+  ([cpm-planner#162](https://github.com/praxec/cpm-planner/issues/162)).
 - Calendar errors: a map entry or `day_start` that is malformed is `INVALID_VALUE`; a single
   calendar keeps `INVALID_PARAMS` for unknown fields and `INVALID_GRAPH` for out-of-range values.
   `plan.status` and `plan.lint` stay calendar-free.

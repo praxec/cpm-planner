@@ -35,10 +35,13 @@ The only definition is `.cpm-planner/plans/<name>/main.json`, relative to the pr
 - an edge exists only when B consumes something A produces, and `consumes` names it: a path in A's
   `owned_files`, a type in A's contract, a released artifact or a decision record:
   `{"id": "A", "consumes": "orders-api.yaml: Order", "kind": "interface"}` (`interface` needs
-  `metadata.contract: true` on A). Both kinds are finish-to-start; `lag_hours` is a minimum wait.
+  `metadata.contract: true` on A). Prefer start-to-start or finish-to-finish plus a lag over
+  finish-to-start when that is the true relationship ([cpm-planner#160](https://github.com/praxec/cpm-planner/issues/160)).
   A branch base, "builds on X", a copied "depends on" row, a shared file (claim it `{path, mode:
   "append"}`) or a one-at-a-time tool (a capacity) is never an edge;
 - the graph is a DAG: iterate inside a deliverable, or unroll as `fix-wave-N` → `integration-wave-N+1`.
+- before `plan.sync`, walk the logic with the implementer: every edge is justified by the artifact it
+  consumes, or it goes.
 
 ### Code in bulk; put heavy work in gates
 

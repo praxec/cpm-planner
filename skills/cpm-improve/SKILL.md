@@ -54,7 +54,8 @@ the artifact handed over, until a pass changes nothing, a chain repeats, or 5 pa
 | Move | Edits |
 |---|---|
 | Add capacity to the bottleneck | `set_metadata` `owner`, or more capacity in `schedule` |
-| Move work to a cheaper pool | `set_metadata` `owner`, plus `set_effort` for review time |
+| Move work to a cheaper pool | `set_metadata` `owner`, plus `set_effort` for review time; only when levelled **free** float minus the pool's queue delay covers the added time, never on a near-critical path ([#161](https://github.com/praxec/cpm-planner/issues/161)) |
+| Choose pools for a target date | least-cost crashing: shorten the cheapest cost slope on the critical path, re-level, repeat ([#162](https://github.com/praxec/cpm-planner/issues/162)) |
 | Crash a critical deliverable | `set_duration`, plus `set_effort` for the added cost |
 | Split along file or contract seams | `remove_edge` its dependents, `remove_deliverable`, `add_deliverable` the parts, `add_edge` the dependents back |
 | Contract first | `add_deliverable` with `metadata.contract`; for each consumer, `remove_edge` its dependents, `remove_deliverable`, `add_deliverable` with an `interface` edge, `add_edge` the dependents back |

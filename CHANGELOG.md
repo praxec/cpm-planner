@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   claims, never edges; capacity limits stay in `plan.schedule`; merges a standing approval covers
   are gates; optimize finds only defects the author already labelled. `cpm-plan`, `cpm-improve`
   and `cpm-revise` carry the short form (#151, #154, #155, #156, #157, #158).
+- Skills: book-derived CPM rules. Prefer start-to-start or finish-to-finish plus a lag over
+  finish-to-start when that is the true relationship (#160); route work to slower or cheaper pools
+  by levelled **free** float minus queue delay and protect near-critical paths (#161); choose pools
+  for a target date by least-cost crashing (#162); and review the logic with the implementer before
+  `plan.sync`, justifying every edge by the artifact it consumes.
 
 ## [0.8.0] - 2026-11-13
 
