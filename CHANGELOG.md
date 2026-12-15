@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The risk metrics leave out milestones and zero-duration deliverables. `criticality_risk` can
   therefore change for plans that have them. `risk_band` is `not_applicable` when no activity is
   counted, not only when the plan has no deliverables (#171).
+- `close-released-issues` workflow: when a `dev` -> `main` release pull request merges, it closes
+  every open issue that the release's `dev` pull requests close (`Closes`/`Fixes`/`Resolves #N`),
+  with a comment naming them. GitHub ignores closing keywords in pull requests that target `dev`.
+  Rerun or dry-run it for one release with `workflow_dispatch`.
 
 ## [0.9.0] - 2026-12-14
 
