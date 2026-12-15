@@ -275,6 +275,7 @@ fn simulate_request() -> SimulateRequest {
             iterations: 50,
             seed: 7,
         }),
+        risk: None,
     }
 }
 

@@ -360,6 +360,41 @@
     "total_float": 5.5,
     "criticality_risk": 0.75,
     "risk_band": "in_target",
+    "risk": {
+      "criticality": 0.75,
+      "fibonacci": 0.681695,
+      "activity": 0.738095,
+      "geometric_activity": 0.81401,
+      "counts": {
+        "critical": 2,
+        "red": 3,
+        "yellow": 0,
+        "green": 1,
+        "n": 6
+      },
+      "max_float_hours": 3.5,
+      "headline": "criticality",
+      "risk_band": "in_target",
+      "bands": {
+        "mode": "relative",
+        "high_end": 0.3333333333333333,
+        "medium_end": 0.6666666666666666
+      },
+      "thresholds": {
+        "low": 0.4,
+        "high": 0.75,
+        "target": 0.5,
+        "divergence": 0.2,
+        "outlier_sigma": 2.0
+      },
+      "outliers": [
+        {
+          "id": "signoff",
+          "float_hours": 3.5,
+          "threshold_hours": 3.326139
+        }
+      ]
+    },
     "max_drag": [
       "docs",
       0.5

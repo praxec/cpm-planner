@@ -125,6 +125,7 @@ async fn optimize_with_capacities_equals_the_leveled_library_report() {
             project_buffer_pct: 25.0,
         }),
         max_proposals: None,
+        risk: None,
     };
     assert_eq!(resp, library(&req));
 }
@@ -145,6 +146,7 @@ async fn optimize_max_proposals_caps_the_proposals() {
     let req = OptimizeRequest {
         schedule: None,
         max_proposals: Some(1),
+        risk: None,
     };
     assert_eq!(resp, library(&req));
 }

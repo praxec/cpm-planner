@@ -165,6 +165,7 @@ pub mod release_cli;
 pub mod release_dag;
 pub mod review;
 pub mod revise;
+pub mod risk_report;
 pub mod server;
 pub mod simulate;
 pub mod skills;

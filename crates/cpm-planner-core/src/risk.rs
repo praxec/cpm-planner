@@ -222,6 +222,281 @@ pub fn band_flag(risk: f64) -> RiskBandFlag {
     }
 }
 
+// ── Fibonacci risk ───────────────────────────────────────────────────────────
+
+/// The golden ratio φ = (1 + √5) / 2, the base of the Fibonacci risk weights.
+pub const PHI: f64 = std::f64::consts::GOLDEN_RATIO;
+
+/// Fibonacci-risk weight of `band`: φ³ Critical, φ² High (red), φ Medium
+/// (yellow), 1 Low (green).
+#[must_use]
+pub fn fibonacci_weight(band: CriticalityBand) -> f64 {
+    match band {
+        CriticalityBand::Critical => PHI * PHI * PHI,
+        CriticalityBand::High => PHI * PHI,
+        CriticalityBand::Medium => PHI,
+        CriticalityBand::Low => 1.0,
+    }
+}
+
+/// Compute the IDesign **Fibonacci risk** from a set of [`CriticalityBand`]s.
+///
+/// Formula:
+/// ```text
+/// fibonacci_risk = (φ³C + φ²R + φY + G) / (φ³ N)
+/// ```
+/// Ranges from `1/φ³ ≈ 0.236` (all green) to `1.0` (all critical). Returns
+/// `1.0` for an empty slice, as [`criticality_risk`] does.
+#[must_use]
+pub fn fibonacci_risk(bands: &[CriticalityBand]) -> f64 {
+    if bands.is_empty() {
+        return 1.0;
+    }
+    let sum: f64 = bands.iter().map(|b| fibonacci_weight(*b)).sum();
+    sum / (fibonacci_weight(CriticalityBand::Critical) * bands.len() as f64)
+}
+
+// ── Geometric activity risk ──────────────────────────────────────────────────
+
+/// Compute the IDesign **geometric activity risk** for float values in any
+/// one unit (the `+ 1` offset is one of that unit).
+///
+/// Formula (when `max_float > 0`):
+/// ```text
+/// geometric_activity_risk = 1 - ((Π (F_i + 1))^(1/N) - 1) / M
+/// ```
+/// The product is taken as `exp(mean(ln(F_i + 1)))` so long plans cannot
+/// overflow. The geometric mean damps one very large float, which the
+/// arithmetic [`activity_risk`] lets dominate.
+///
+/// Returns [`ActivityRiskResult::AllCritical`] when `max_float <= 0` or the
+/// slice is empty, matching [`activity_risk`]. Negative or NaN floats count
+/// as zero; the result is clamped to `[0, 1]`.
+#[must_use]
+pub fn geometric_activity_risk(floats: &[f64], max_float: f64) -> ActivityRiskResult {
+    if floats.is_empty() || max_float.is_nan() || max_float <= 0.0 {
+        return ActivityRiskResult::AllCritical;
+    }
+    let mean_ln = floats
+        .iter()
+        .map(|&f| (sanitize(f) + 1.0).ln())
+        .sum::<f64>()
+        / floats.len() as f64;
+    let geometric_mean = mean_ln.exp() - 1.0;
+    ActivityRiskResult::Risk((1.0 - geometric_mean / max_float).clamp(0.0, 1.0))
+}
+
+/// [`activity_risk`] over `f64` floats in any one unit; negative or NaN
+/// floats count as zero.
+#[must_use]
+pub fn activity_risk_f64(floats: &[f64], max_float: f64) -> ActivityRiskResult {
+    if floats.is_empty() || max_float.is_nan() || max_float <= 0.0 {
+        return ActivityRiskResult::AllCritical;
+    }
+    let sum: f64 = floats.iter().map(|&f| sanitize(f)).sum();
+    ActivityRiskResult::Risk((1.0 - sum / (max_float * floats.len() as f64)).clamp(0.0, 1.0))
+}
+
+fn sanitize(f: f64) -> f64 {
+    if f.is_nan() { 0.0 } else { f.max(0.0) }
+}
+
+// ── Configurable band thresholds ─────────────────────────────────────────────
+
+impl ValidatedThresholdSet {
+    /// Fallible [`ValidatedThresholdSet::new`]: the reason instead of a
+    /// panic when the invariant does not hold.
+    ///
+    /// # Errors
+    /// When either value is outside `(0, 1)` or `high_end >= medium_end`.
+    pub fn try_new(high_end: f64, medium_end: f64) -> Result<Self, String> {
+        if !(high_end > 0.0 && high_end < 1.0) {
+            return Err(format!("high_end must be in (0, 1); got {high_end}"));
+        }
+        if !(medium_end > 0.0 && medium_end < 1.0) {
+            return Err(format!("medium_end must be in (0, 1); got {medium_end}"));
+        }
+        if high_end >= medium_end {
+            return Err(format!(
+                "high_end ({high_end}) must be less than medium_end ({medium_end})"
+            ));
+        }
+        Ok(Self {
+            high_end,
+            medium_end,
+        })
+    }
+
+    /// Upper bound (inclusive) of the High band, as a ratio of max float.
+    #[must_use]
+    pub fn high_end(&self) -> f64 {
+        self.high_end
+    }
+
+    /// Upper bound (inclusive) of the Medium band, as a ratio of max float.
+    #[must_use]
+    pub fn medium_end(&self) -> f64 {
+        self.medium_end
+    }
+}
+
+/// How non-zero float is binned into the High (red), Medium (yellow) and
+/// Low (green) bands. Zero float is always [`CriticalityBand::Critical`].
+#[derive(Debug, Clone, Copy)]
+pub enum BandThresholds {
+    /// Ratios of the plan's max float (the default is
+    /// [`ValidatedThresholdSet::default_thirds`]).
+    Relative(ValidatedThresholdSet),
+    /// Absolute float cut-offs in hours: red when `0 < F <= red_max`,
+    /// yellow when `F <= yellow_max`, green above.
+    Absolute(AbsoluteThresholds),
+}
+
+impl Default for BandThresholds {
+    fn default() -> Self {
+        Self::Relative(ValidatedThresholdSet::default_thirds())
+    }
+}
+
+/// Absolute red/yellow cut-offs in hours, with `0 < red_max < yellow_max`.
+#[derive(Debug, Clone, Copy)]
+pub struct AbsoluteThresholds {
+    red_max_hours: f64,
+    yellow_max_hours: f64,
+}
+
+impl AbsoluteThresholds {
+    /// # Errors
+    /// When either value is not finite and `> 0`, or `red_max >= yellow_max`.
+    pub fn try_new(red_max_hours: f64, yellow_max_hours: f64) -> Result<Self, String> {
+        if !(red_max_hours.is_finite() && red_max_hours > 0.0) {
+            return Err(format!(
+                "red_max_hours must be finite and > 0; got {red_max_hours}"
+            ));
+        }
+        if !(yellow_max_hours.is_finite() && yellow_max_hours > 0.0) {
+            return Err(format!(
+                "yellow_max_hours must be finite and > 0; got {yellow_max_hours}"
+            ));
+        }
+        if red_max_hours >= yellow_max_hours {
+            return Err(format!(
+                "red_max_hours ({red_max_hours}) must be less than yellow_max_hours \
+                 ({yellow_max_hours})"
+            ));
+        }
+        Ok(Self {
+            red_max_hours,
+            yellow_max_hours,
+        })
+    }
+
+    /// Red cut-off, hours.
+    #[must_use]
+    pub fn red_max_hours(&self) -> f64 {
+        self.red_max_hours
+    }
+
+    /// Yellow cut-off, hours.
+    #[must_use]
+    pub fn yellow_max_hours(&self) -> f64 {
+        self.yellow_max_hours
+    }
+}
+
+/// Classify float in **minutes** against `thresholds`; `max_minutes` is the
+/// plan's max float (used by relative thresholds only).
+#[must_use]
+pub fn classify_band(
+    minutes: u64,
+    max_minutes: u64,
+    thresholds: &BandThresholds,
+) -> CriticalityBand {
+    match thresholds {
+        BandThresholds::Relative(t) => classify_with(minutes, max_minutes, t),
+        BandThresholds::Absolute(a) => {
+            if minutes == 0 {
+                return CriticalityBand::Critical;
+            }
+            let hours = minutes as f64 / 60.0;
+            if hours <= a.red_max_hours {
+                CriticalityBand::High
+            } else if hours <= a.yellow_max_hours {
+                CriticalityBand::Medium
+            } else {
+                CriticalityBand::Low
+            }
+        }
+    }
+}
+
+// ── Configurable target band ─────────────────────────────────────────────────
+
+/// The risk target band: `low <= risk <= high` is in target, with `target`
+/// the value decompression aims for. Invariant `0 < low < target < high < 1`.
+#[derive(Debug, Clone, Copy)]
+pub struct RiskTargets {
+    low: f64,
+    target: f64,
+    high: f64,
+}
+
+impl Default for RiskTargets {
+    /// The IDesign 0.4 / 0.5 / 0.75 band.
+    fn default() -> Self {
+        Self {
+            low: 0.4,
+            target: 0.5,
+            high: 0.75,
+        }
+    }
+}
+
+impl RiskTargets {
+    /// # Errors
+    /// Unless `0 < low < target < high < 1`.
+    pub fn try_new(low: f64, target: f64, high: f64) -> Result<Self, String> {
+        let ordered = low > 0.0 && low < target && target < high && high < 1.0;
+        if !ordered {
+            return Err(format!(
+                "thresholds must satisfy 0 < low < target < high < 1; got low {low}, \
+                 target {target}, high {high}"
+            ));
+        }
+        Ok(Self { low, target, high })
+    }
+
+    /// Lower edge of the target band.
+    #[must_use]
+    pub fn low(&self) -> f64 {
+        self.low
+    }
+
+    /// The value decompression or compression aims for.
+    #[must_use]
+    pub fn target(&self) -> f64 {
+        self.target
+    }
+
+    /// Upper edge of the target band.
+    #[must_use]
+    pub fn high(&self) -> f64 {
+        self.high
+    }
+
+    /// Flag `risk` against this band (both edges are in target).
+    #[must_use]
+    pub fn flag(&self, risk: f64) -> RiskBandFlag {
+        if risk < self.low {
+            RiskBandFlag::OverDecompressed
+        } else if risk > self.high {
+            RiskBandFlag::HighRisk
+        } else {
+            RiskBandFlag::InTarget
+        }
+    }
+}
+
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -428,5 +703,154 @@ mod tests {
             (cr - 1.0).abs() < 1e-10,
             "all-critical criticality_risk must be 1.0, got {cr}"
         );
+    }
+
+    // ── fibonacci_risk ────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_phi_is_the_golden_ratio() {
+        assert!((PHI - (1.0 + 5.0_f64.sqrt()) / 2.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn test_fibonacci_risk_bounds() {
+        assert!((fibonacci_risk(&[CriticalityBand::Critical; 3]) - 1.0).abs() < 1e-12);
+        let all_green = fibonacci_risk(&[CriticalityBand::Low; 3]);
+        assert!((all_green - 1.0 / (PHI * PHI * PHI)).abs() < 1e-12);
+        assert!((all_green - 0.236).abs() < 1e-3);
+        assert!((fibonacci_risk(&[]) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_fibonacci_risk_known_distribution() {
+        // One of each: (φ³ + φ² + φ + 1) / (4 φ³)
+        let bands = [
+            CriticalityBand::Critical,
+            CriticalityBand::High,
+            CriticalityBand::Medium,
+            CriticalityBand::Low,
+        ];
+        let phi3 = PHI * PHI * PHI;
+        let expected = (phi3 + PHI * PHI + PHI + 1.0) / (4.0 * phi3);
+        assert!((fibonacci_risk(&bands) - expected).abs() < 1e-12);
+    }
+
+    // ── geometric_activity_risk ───────────────────────────────────────────────
+
+    #[test]
+    fn test_geometric_activity_risk_guards() {
+        assert_eq!(
+            geometric_activity_risk(&[], 10.0),
+            ActivityRiskResult::AllCritical
+        );
+        assert_eq!(
+            geometric_activity_risk(&[0.0, 0.0], 0.0),
+            ActivityRiskResult::AllCritical
+        );
+    }
+
+    #[test]
+    fn test_geometric_activity_risk_all_zero_float_is_one() {
+        assert_eq!(
+            geometric_activity_risk(&[0.0, 0.0, 0.0], 8.0),
+            ActivityRiskResult::Risk(1.0)
+        );
+    }
+
+    #[test]
+    fn test_geometric_activity_risk_known_value() {
+        // floats [0, 3, 15], M = 15: ((1 * 4 * 16)^(1/3) - 1) / 15 = 3 / 15
+        let ActivityRiskResult::Risk(r) = geometric_activity_risk(&[0.0, 3.0, 15.0], 15.0) else {
+            panic!("expected Risk");
+        };
+        assert!((r - (1.0 - 3.0 / 15.0)).abs() < 1e-12, "got {r}");
+    }
+
+    #[test]
+    fn test_geometric_damps_an_outlier_that_activity_risk_does_not() {
+        // Nine activities with 2 h float and one with 200 h.
+        let mut floats = vec![2.0; 9];
+        floats.push(200.0);
+        let ActivityRiskResult::Risk(arith) = activity_risk_f64(&floats, 200.0) else {
+            panic!("expected Risk");
+        };
+        let ActivityRiskResult::Risk(geo) = geometric_activity_risk(&floats, 200.0) else {
+            panic!("expected Risk");
+        };
+        // The outlier makes M huge, so both read high; the arithmetic mean is
+        // pulled up by the outlier, the geometric mean much less.
+        assert!(arith > 0.85, "activity risk {arith}");
+        assert!(
+            geo > arith,
+            "geometric {geo} should exceed arithmetic {arith}"
+        );
+    }
+
+    #[test]
+    fn test_activity_risk_f64_matches_integer_version() {
+        let ActivityRiskResult::Risk(a) = activity_risk_f64(&[0.0, 4.0, 8.0], 12.0) else {
+            panic!("expected Risk");
+        };
+        let ActivityRiskResult::Risk(b) = activity_risk(&[0, 4, 8], 12) else {
+            panic!("expected Risk");
+        };
+        assert!((a - b).abs() < 1e-12);
+    }
+
+    // ── BandThresholds / RiskTargets ──────────────────────────────────────────
+
+    #[test]
+    fn test_try_new_rejects_what_new_panics_on() {
+        assert!(ValidatedThresholdSet::try_new(0.7, 0.3).is_err());
+        assert!(ValidatedThresholdSet::try_new(0.5, 0.5).is_err());
+        assert!(ValidatedThresholdSet::try_new(0.0, 0.5).is_err());
+        assert!(ValidatedThresholdSet::try_new(0.2, 0.6).is_ok());
+    }
+
+    #[test]
+    fn test_absolute_thresholds_classify_by_hours() {
+        let t = BandThresholds::Absolute(AbsoluteThresholds::try_new(8.0, 24.0).unwrap());
+        assert_eq!(classify_band(0, 10_000, &t), CriticalityBand::Critical);
+        assert_eq!(classify_band(8 * 60, 10_000, &t), CriticalityBand::High);
+        assert_eq!(
+            classify_band(8 * 60 + 1, 10_000, &t),
+            CriticalityBand::Medium
+        );
+        assert_eq!(classify_band(24 * 60, 10_000, &t), CriticalityBand::Medium);
+        assert_eq!(classify_band(24 * 60 + 1, 10_000, &t), CriticalityBand::Low);
+        // Relative max float plays no part.
+        assert_eq!(classify_band(30 * 60, 0, &t), CriticalityBand::Low);
+    }
+
+    #[test]
+    fn test_absolute_thresholds_validation() {
+        assert!(AbsoluteThresholds::try_new(0.0, 4.0).is_err());
+        assert!(AbsoluteThresholds::try_new(4.0, 4.0).is_err());
+        assert!(AbsoluteThresholds::try_new(f64::NAN, 4.0).is_err());
+    }
+
+    #[test]
+    fn test_default_band_thresholds_match_classify() {
+        let t = BandThresholds::default();
+        for f in 0..=12 {
+            assert_eq!(classify_band(f, 12, &t), classify(f, 12));
+        }
+    }
+
+    #[test]
+    fn test_risk_targets_default_matches_band_flag() {
+        let t = RiskTargets::default();
+        for r in [0.0, 0.39, 0.4, 0.57, 0.75, 0.751, 1.0] {
+            assert_eq!(t.flag(r), band_flag(r));
+        }
+    }
+
+    #[test]
+    fn test_risk_targets_validation() {
+        assert!(RiskTargets::try_new(0.4, 0.5, 0.75).is_ok());
+        assert!(RiskTargets::try_new(0.5, 0.5, 0.75).is_err());
+        assert!(RiskTargets::try_new(0.0, 0.5, 0.75).is_err());
+        assert!(RiskTargets::try_new(0.4, 0.8, 0.75).is_err());
+        assert!(RiskTargets::try_new(0.4, 0.5, 1.0).is_err());
     }
 }

@@ -324,6 +324,7 @@ pub fn crash(
         &SimulateRequest {
             schedule: req.schedule.clone(),
             monte_carlo: None,
+            risk: None,
         },
         calendar.filter(|_| req.schedule.is_some()),
     )?;

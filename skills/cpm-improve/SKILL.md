@@ -103,13 +103,13 @@ plan.simulate {"plan_id": "<fork plan_id>", "schedule": {"capacities": {...}}, "
 plan.compare  {"plan": "<name>", "schedule": {"capacities": {...}}, "monte_carlo": {}}
 ```
 
-- `plan.simulate` takes one of `graph`, `plan_id` or `path`; `schedule` is
-  `{capacities, resource_key?, project_buffer_pct?}`; `monte_carlo` is
-  `{iterations? (1..50000, default 2000), seed?}`. It persists nothing.
+- `plan.simulate` takes one of `graph`, `plan_id` or `path`; `schedule` is `{capacities,
+  resource_key?, project_buffer_pct?}`; `monte_carlo` is `{iterations? (1..50000, default 2000),
+  seed?}`; `risk` sets IDesign risk bands, thresholds and actions (docs/risk.md). Read-only.
 - `calendar` and `start` (as on `plan.schedule`) apply to the levelled schedule and Monte Carlo,
   so P50/P80 are wall-clock hours that include nights and weekends of people's steps.
 - `plan.compare` takes `plan` (a line name, every live variant, at most 16) or `plan_ids`
-  (2..16), optional `project`, `schedule`, `monte_carlo` and `weights`
+  (2..16), optional `project`, `schedule`, `monte_carlo`, `risk` and `weights`
   `{makespan, p80, criticality_risk, total_effort, peak_load}` (finite, >= 0).
 - `capacities` must cover every pool of every variant, or `INVALID_CAPACITIES`.
 - Read `pareto_optimal`, `rank` and `rationale` on each `variants[]` entry, and the
@@ -119,7 +119,7 @@ plan.compare  {"plan": "<name>", "schedule": {"capacities": {...}}, "monte_carlo
 ## 6. Explain, then select
 
 Before selecting, tell the user in numbers what each candidate gains (makespan, P80), what
-it costs (effort, peak load, risk band) and which assumption it depends on (for example,
+it costs (effort, peak load, `scorecard.risk`) and which assumption it depends on (for example,
 that a worker pool exists). Rejected variants are results too. Let the user choose when the
 trade-off is not clear-cut.
 

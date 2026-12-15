@@ -7,9 +7,8 @@ use crate::lint::{LintReport, Severity};
 use crate::network_health::{CcFlag, cyclomatic_complexity};
 use crate::plan::{Deliverable, FINISH_ID, PlanGraph, START_ID};
 use crate::resource_schedule::ResourceSchedule;
-use crate::risk::{
-    CriticalityBand, RiskBandFlag, ValidatedThresholdSet, band_flag, classify_with,
-    criticality_risk,
+use crate::risk_report::{
+    RiskConfig, RiskSummary, band_name, counted_activities, criticality_of, risk_summary,
 };
 use crate::schedule::{effort_basis, scheduled_length};
 use crate::task::{CriticalPathResult, Task};
@@ -26,11 +25,17 @@ pub struct Scorecard {
     pub critical_count: usize,
     pub near_critical_count: usize,
     pub total_float: f32,
+    /// `risk.criticality`, kept for compatibility.
     pub criticality_risk: f64,
-    /// Risk band of `criticality_risk`; `"not_applicable"` when the plan has
-    /// zero deliverables (there is nothing to score, and a 0.0 risk would
-    /// otherwise read as `over_decompressed`).
+    /// Risk band of `criticality_risk` under the configured target band;
+    /// `"not_applicable"` when no activity is counted (no deliverables, or
+    /// only milestones and zero-duration ones): there is nothing to score,
+    /// and a 0.0 risk would otherwise read as `over_decompressed`.
     pub risk_band: String,
+    /// The IDesign risk metrics, band counts, thresholds and, when asked
+    /// for, recommended actions (`crate::risk_report`).
+    #[serde(default)]
+    pub risk: RiskSummary,
     pub max_drag: Option<(String, f32)>,
     pub diameter: f32,
     pub cyclomatic_complexity: i64,
@@ -46,15 +51,29 @@ pub struct Scorecard {
     pub monte_carlo: Option<crate::monte_carlo::MonteCarloSummary>,
 }
 
-/// Build the scorecard. Synthetic `__start__` / `__finish__` tasks are
-/// excluded from every count and metric: the task slice is filtered before it
-/// reaches `drag` / `diameter`, so those modules need no change.
+/// Build the scorecard with the default risk configuration. Synthetic
+/// `__start__` / `__finish__` tasks are excluded from every count and metric:
+/// the task slice is filtered before it reaches `drag` / `diameter`, so those
+/// modules need no change. The risk metrics also exclude milestones and
+/// zero-duration deliverables.
 #[must_use]
 pub fn scorecard(
     graph: &PlanGraph,
     cpm: &CriticalPathResult,
     schedule: Option<&ResourceSchedule>,
     lint: &LintReport,
+) -> Scorecard {
+    scorecard_with(graph, cpm, schedule, lint, &RiskConfig::default())
+}
+
+/// [`scorecard`] with an explicit risk configuration.
+#[must_use]
+pub fn scorecard_with(
+    graph: &PlanGraph,
+    cpm: &CriticalPathResult,
+    schedule: Option<&ResourceSchedule>,
+    lint: &LintReport,
+    risk_config: &RiskConfig,
 ) -> Scorecard {
     let real: Vec<Task> = cpm
         .tasks
@@ -70,32 +89,14 @@ pub fn scorecard(
         .filter(|t| t.float > 0.0 && t.float < near_limit)
         .count();
 
-    let minutes: Vec<u64> = real.iter().map(|t| to_minutes(t.float)).collect();
-    let max_minutes = minutes.iter().copied().max().unwrap_or(0);
-    let thresholds = ValidatedThresholdSet::default_thirds();
-    let bands: Vec<CriticalityBand> = minutes
-        .iter()
-        .map(|&m| classify_with(m, max_minutes, &thresholds))
-        .collect();
-    // An empty plan has nothing at risk; `criticality_risk` alone would
-    // score an empty band list as maximal risk.
-    let risk = if bands.is_empty() {
-        0.0
-    } else {
-        criticality_risk(&bands)
-    };
-    // A plan with no deliverables has no float to band: report the band as
-    // `not_applicable` rather than the `over_decompressed` a 0.0 risk would
-    // otherwise imply.
-    let risk_band = if graph.deliverables.is_empty() {
+    let activities = counted_activities(graph, &real);
+    let risk_report = risk_summary(&activities, risk_config);
+    // Unrounded, as before `risk` existed; `risk.criticality` is rounded.
+    let risk = criticality_of(&activities, risk_config);
+    let risk_band = if risk_report.counts.n == 0 {
         "not_applicable".to_string()
     } else {
-        match band_flag(risk) {
-            RiskBandFlag::InTarget => "in_target",
-            RiskBandFlag::HighRisk => "high_risk",
-            RiskBandFlag::OverDecompressed => "over_decompressed",
-        }
-        .to_string()
+        band_name(risk_config.targets().flag(risk)).to_string()
     };
 
     let max_drag = drag(&real)
@@ -144,6 +145,7 @@ pub fn scorecard(
         total_float: real.iter().map(|t| t.float).sum(),
         criticality_risk: risk,
         risk_band,
+        risk: risk_report,
         max_drag,
         diameter: diameter(&real),
         cyclomatic_complexity: cc,
@@ -195,13 +197,4 @@ fn distinct_prereqs(d: &Deliverable) -> usize {
         .map(|p| p.id())
         .collect::<HashSet<&str>>()
         .len()
-}
-
-/// Hours to whole minutes for the integer risk API; negative or NaN is 0.
-///
-/// Rounds to the nearest minute, so float below 30 seconds counts as zero
-/// float (critical) and float noise from `f32` arithmetic cannot move a
-/// deliverable between bands.
-fn to_minutes(hours: f32) -> u64 {
-    (f64::from(hours) * 60.0).round().max(0.0) as u64
 }
