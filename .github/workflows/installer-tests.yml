@@ -17,6 +17,7 @@ jobs:
         with:
           node-version: 24
       - run: node --test scripts/release.test.mjs
+      - run: node --test scripts/close-released-issues.test.mjs
   windows-target:
     runs-on: windows-11-arm
     steps:
