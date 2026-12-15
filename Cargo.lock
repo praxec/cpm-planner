@@ -274,7 +274,7 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "cpm-planner"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "cpm-planner-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "jiff",
