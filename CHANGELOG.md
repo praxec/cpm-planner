@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-15
+
 ### Added
 
 - The IDesign risk metrics on every scorecard (`plan.simulate`, `plan.compare`), and on
@@ -21,16 +23,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     Fibonacci risk as the tie-breaker; and `float_outlier`.
 
   See [docs/risk.md](docs/risk.md) (#171).
+- `close-released-issues` workflow: when a `dev` -> `main` release pull request merges, it closes
+  every open issue that the release's `dev` pull requests close (`Closes`/`Fixes`/`Resolves #N`),
+  with a comment naming them. GitHub ignores closing keywords in pull requests that target `dev`.
+  Rerun or dry-run it for one release with `workflow_dispatch` (#172).
 
 ### Changed
 
 - The risk metrics leave out milestones and zero-duration deliverables. `criticality_risk` can
   therefore change for plans that have them. `risk_band` is `not_applicable` when no activity is
   counted, not only when the plan has no deliverables (#171).
-- `close-released-issues` workflow: when a `dev` -> `main` release pull request merges, it closes
-  every open issue that the release's `dev` pull requests close (`Closes`/`Fixes`/`Resolves #N`),
-  with a comment naming them. GitHub ignores closing keywords in pull requests that target `dev`.
-  Rerun or dry-run it for one release with `workflow_dispatch`.
+
+### Breaking (library API)
+
+- Library: `metrics::Scorecard` gains a public `risk: RiskSummary` field; `SimulateRequest`,
+  `CompareRequest` and `OptimizeRequest` gain `risk: Option<RiskRequest>`; `OptimizeReport` gains
+  `risk: Option<RiskSummary>`. Struct literals over these types need the new field (#171). The JSON
+  wire format only adds fields.
 
 ## [0.9.0] - 2026-12-14
 
