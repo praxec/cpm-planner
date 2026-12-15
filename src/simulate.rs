@@ -6,13 +6,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::calendar::{CalendarSpec, ScheduleCalendar};
 use crate::lint::{LintReport, Severity, lint};
-use crate::metrics::{Scorecard, scorecard};
+use crate::metrics::{Scorecard, scorecard_with};
 use crate::monte_carlo::{MonteCarloRequest, monte_carlo_with_cpm};
 use crate::plan::{MilestoneRow, PlanGraph, PlannerError, ScheduleRow};
 use crate::resource_schedule::{
     ResourceSchedule, ScheduleRequest, calendar_schedule, default_resource_key,
     resource_schedule_with_cpm,
 };
+use crate::risk_report::{RiskRequest, risk_config};
 use crate::schedule::{compute_cpm, milestone_rows, schedule_rows};
 
 /// What to compute beyond the always-on lint, CPM and scorecard.
@@ -25,6 +26,10 @@ pub struct SimulateRequest {
     /// Monte Carlo parameters; when present the scorecard carries a summary.
     #[serde(default)]
     pub monte_carlo: Option<MonteCarloRequest>,
+    /// Risk bands, thresholds and actions for the scorecard's `risk` object;
+    /// the defaults when absent.
+    #[serde(default)]
+    pub risk: Option<RiskRequest>,
 }
 
 /// Everything `plan.simulate` reports.
@@ -73,6 +78,7 @@ pub fn simulate_on_calendar(
     if let Some(CalendarSpec::Single(c)) = calendar.map(|c| &c.calendar) {
         c.validate()?;
     }
+    let risk = risk_config(req.risk.as_ref())?;
     let lint_report = lint(graph);
     let errors: Vec<String> = lint_report
         .findings
@@ -106,7 +112,7 @@ pub fn simulate_on_calendar(
         .as_ref()
         .map(|m| monte_carlo_with_cpm(graph, m, &cpm, calendar.map(|c| (c, key.as_str()))))
         .transpose()?;
-    let mut card = scorecard(graph, &cpm, leveled.as_ref(), &lint_report);
+    let mut card = scorecard_with(graph, &cpm, leveled.as_ref(), &lint_report, &risk);
     card.monte_carlo = summary;
     Ok(SimulationResult {
         start: calendar.map(|c| c.start),

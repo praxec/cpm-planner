@@ -110,6 +110,7 @@ use crate::ports::Planner;
 use crate::project::ProjectRoot;
 use crate::resource_schedule::{ScheduleRequest, resource_schedule_on_calendar};
 use crate::review::{Judge, ReviewReport, ReviewRequest, ReviewScope};
+use crate::risk_report::RiskRequest;
 use crate::simulate::SimulateRequest;
 use crate::time::UtcDateTime;
 use rmcp::ErrorData as McpError;
@@ -477,6 +478,8 @@ struct SimulateToolArgs {
     calendar: Option<Value>,
     #[serde(default)]
     start: Option<UtcDateTime>,
+    #[serde(default)]
+    risk: Option<RiskRequest>,
 }
 
 // ── Portfolio tool args ─────────────────────────────────────────────────────
@@ -588,6 +591,8 @@ struct CompareArgs {
     monte_carlo: Option<MonteCarloRequest>,
     #[serde(default)]
     weights: CompareWeights,
+    #[serde(default)]
+    risk: Option<RiskRequest>,
 }
 
 // ── Earned-value tool args ──────────────────────────────────────────────────
@@ -761,6 +766,8 @@ struct OptimizeToolArgs {
     project_buffer_pct: Option<f32>,
     #[serde(default)]
     max_proposals: Option<usize>,
+    #[serde(default)]
+    risk: Option<RiskRequest>,
 }
 
 /// `plan.crash`: the graph selector, the target, optional levelling and
@@ -1451,7 +1458,10 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                  rejects what plan.submit rejects; lint errors or an invalid graph \
                  are INVALID_GRAPH:. Optional calendar and start (as on \
                  plan.schedule) apply to the resource schedule and Monte Carlo; \
-                 calendars are looked up by schedule.resource_key, else owner.",
+                 calendars are looked up by schedule.resource_key, else owner. \
+                 Optional risk configures scorecard.risk (IDesign criticality, \
+                 Fibonacci, activity and geometric activity risk; bands, thresholds, \
+                 recommended actions); out of range is INVALID_VALUE:.",
             ),
             schema_object(json!({
                 "type": "object",
@@ -1480,7 +1490,8 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                         "additionalProperties": false
                     },
                     "calendar": schedule_calendar_schema(),
-                    "start": schedule_start_schema()
+                    "start": schedule_start_schema(),
+                    "risk": risk_schema()
                 },
                 "additionalProperties": false
             })),
@@ -1632,7 +1643,9 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                  (2 to 16 distinct plans) or `plan` (a line name in `project`: every \
                  non-archived variant, at most 16). Read-only. Weights must be finite \
                  and >= 0. With monte_carlo, iterations × (deliverables + prerequisite \
-                 edges) summed over all variants must not exceed 200000000.",
+                 edges) summed over all variants must not exceed 200000000. Optional \
+                 risk configures every scorecard's risk object (INVALID_VALUE: when out \
+                 of range).",
             ),
             schema_object(json!({
                 "type": "object",
@@ -1660,7 +1673,8 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                         },
                         "additionalProperties": false
                     },
-                    "weights": weights_schema()
+                    "weights": weights_schema(),
+                    "risk": risk_schema()
                 },
                 "additionalProperties": false
             })),
@@ -1880,8 +1894,9 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                  candidates are reported with their reasons. Optional capacities, \
                  resource_key and project_buffer_pct level every candidate (as \
                  plan.schedule); max_proposals caps proposals (default 32). A graph \
-                 that does not simulate is INVALID_GRAPH:. Run it before the optional \
-                 AI plan.review.",
+                 that does not simulate is INVALID_GRAPH:. Optional risk adds the \
+                 baseline's IDesign risk summary and actions as `risk`. Run it before \
+                 the optional AI plan.review.",
             ),
             schema_object(json!({
                 "type": "object",
@@ -1892,7 +1907,8 @@ pub fn plan_tool_definitions() -> Vec<Tool> {
                     "capacities": capacities_schema(),
                     "resource_key": { "type": "string", "description": "Metadata key naming a deliverable's resource (default \"owner\"); requires capacities." },
                     "project_buffer_pct": { "type": "number", "minimum": 0, "maximum": 100, "description": "Project buffer percentage (default 25); requires capacities." },
-                    "max_proposals": { "type": "integer", "minimum": 1, "description": "Most proposals returned (default 32); truncated is true when more were found." }
+                    "max_proposals": { "type": "integer", "minimum": 1, "description": "Most proposals returned (default 32); truncated is true when more were found." },
+                    "risk": risk_schema()
                 },
                 "additionalProperties": false
             })),
@@ -2781,9 +2797,11 @@ impl PlanServer {
 
     async fn handle_simulate(&self, args: Value) -> Result<Value, McpError> {
         let parsed: SimulateToolArgs = parse_args(args)?;
+        check_risk(parsed.risk.as_ref())?;
         let request = SimulateRequest {
             schedule: parsed.schedule,
             monte_carlo: parsed.monte_carlo,
+            risk: parsed.risk,
         };
         if let Some(schedule) = &request.schedule {
             check_schedule_params(schedule)?;
@@ -2976,10 +2994,12 @@ impl PlanServer {
             crate::monte_carlo::check_iterations(mc.iterations)
                 .map_err(|reason| McpError::invalid_params(reason, None))?;
         }
+        check_risk(parsed.risk.as_ref())?;
         let request = CompareRequest {
             schedule: parsed.schedule,
             monte_carlo: parsed.monte_carlo,
             weights: parsed.weights,
+            risk: parsed.risk,
         };
         let compare = match (parsed.plan_ids, parsed.plan) {
             (Some(ids), None) => {
@@ -3130,6 +3150,7 @@ impl PlanServer {
     /// `INVALID_GRAPH`, as from `plan.simulate`.
     async fn handle_optimize(&self, args: Value) -> Result<Value, McpError> {
         let parsed: OptimizeToolArgs = parse_args(args)?;
+        check_risk(parsed.risk.as_ref())?;
         if parsed.max_proposals == Some(0) {
             return Err(McpError::invalid_params(
                 "max_proposals must be >= 1 when provided",
@@ -3143,6 +3164,7 @@ impl PlanServer {
                 parsed.project_buffer_pct,
             )?,
             max_proposals: parsed.max_proposals,
+            risk: parsed.risk,
         };
         let graph = self
             .resolve_graph(parsed.graph, parsed.plan_id, parsed.path)
@@ -3484,6 +3506,53 @@ fn near_critical_hours_schema() -> Value {
     })
 }
 
+/// A `risk` argument that does not validate is `INVALID_VALUE:`, before any
+/// graph is read.
+fn check_risk(risk: Option<&RiskRequest>) -> Result<(), McpError> {
+    crate::risk_report::risk_config(risk)
+        .map(|_| ())
+        .map_err(planner_error_to_mcp)
+}
+
+/// The `risk` argument of `plan.simulate`, `plan.compare` and
+/// `plan.optimize` (`crate::risk_report`).
+fn risk_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "IDesign risk configuration for the scorecard's `risk` object (criticality, fibonacci, activity and geometric_activity risk, band counts, outliers). Every field is optional; the defaults reproduce risk_band. A value out of range is INVALID_VALUE.",
+        "properties": {
+            "bands": {
+                "type": "object",
+                "description": "How non-zero float is binned into red, yellow and green (zero float is critical). {mode: \"relative\", high_end, medium_end}: ratios of the max float, 0 < high_end < medium_end < 1 (default 1/3, 2/3). {mode: \"absolute\", red_max_hours, yellow_max_hours}: hour cut-offs, 0 < red < yellow.",
+                "properties": {
+                    "mode": { "type": "string", "enum": ["relative", "absolute"] },
+                    "high_end": { "type": "number" },
+                    "medium_end": { "type": "number" },
+                    "red_max_hours": { "type": "number" },
+                    "yellow_max_hours": { "type": "number" }
+                },
+                "required": ["mode"],
+                "additionalProperties": false
+            },
+            "thresholds": {
+                "type": "object",
+                "description": "0 < low < target < high < 1 (defaults 0.4, 0.5, 0.75); divergence in (0, 1] (default 0.2); outlier_sigma > 0 (default 2).",
+                "properties": {
+                    "low": { "type": "number" },
+                    "high": { "type": "number" },
+                    "target": { "type": "number" },
+                    "divergence": { "type": "number" },
+                    "outlier_sigma": { "type": "number" }
+                },
+                "additionalProperties": false
+            },
+            "headline": { "type": "string", "enum": ["criticality", "fibonacci", "activity", "geometric_activity"], "description": "The metric risk.risk_band and the decompress/compress actions use (default criticality)." },
+            "actions": { "type": "boolean", "description": "Add recommended actions to risk.actions (default false): decompress (hours to move the finish out to reach target, plus the critical and near-critical activities to de-risk), compress (hours to pull it in), metrics_diverge (Fibonacci risk as the tie-breaker), float_outlier." }
+        },
+        "additionalProperties": false
+    })
+}
+
 /// `plan.compare` rejects any weight that is not finite and `>= 0`.
 fn check_compare_weights(weights: &CompareWeights) -> Result<(), McpError> {
     let criteria = [
@@ -3692,7 +3761,7 @@ Tools (thirty total, all in the `plan` namespace):
   plan.accept          — a manager/owner marks a deliverable Complete without a lease (audited; evidence required: a note or an evidence record, checked as on plan.mark_status and appended to the deliverable's evidence list; override_lock to take over a live lease)
   plan.lint            — static checks without submitting: cycles (with the loop), redundant edges, edges without rationale, interface edges not targeting a contract, deliverables feeding no milestone, unordered file overlaps; linting by plan_id also adds NO_BASELINE (warning) when the plan is executable and has progress but no earned-value baseline
   plan.schedule        — level a graph against resource capacities (`metadata.owner` by default): makespan, per-deliverable start/finish, per-resource load, driving chain (dependency vs resource waits), project and feeding buffers; capacities is required and every resource carrying work needs >= 1 unit (INVALID_CAPACITIES: lists the missing ones); project_buffer_pct 0..100 (default 25); optional calendar (one calendar {hours_per_day, day_start "HH:MM", workdays, utc_offset_minutes}, or a per-resource map {default: calendar, <resource>: calendar}) and start (RFC 3339, default now) place each deliverable in its resource's working windows: hours are wall-clock from start, rows add start_at/finish_at/calendars/calendar_wait_hours, cpm_makespan is the unlevelled makespan on the same calendars, and the driving chain reports waited_on "calendar"; without calendar the output is unchanged
-  plan.simulate        — read-only what-if: lint, critical path, schedule, milestones, optional resource schedule (schedule: same inputs as plan.schedule) and Monte Carlo (monte_carlo: iterations 1..50000, default 2000; seed, default 0xC0FFEE, reproducible on the same platform and build; iterations × (deliverables + prerequisite edges) must not exceed 200000000), and the scorecard; persists nothing; optional calendar and start (as on plan.schedule) apply to the resource schedule and to Monte Carlo
+  plan.simulate        — read-only what-if: lint, critical path, schedule, milestones, optional resource schedule (schedule: same inputs as plan.schedule) and Monte Carlo (monte_carlo: iterations 1..50000, default 2000; seed, default 0xC0FFEE, reproducible on the same platform and build; iterations × (deliverables + prerequisite edges) must not exceed 200000000), and the scorecard; persists nothing; optional calendar and start (as on plan.schedule) apply to the resource schedule and to Monte Carlo; optional risk configures the IDesign risk metrics (scorecard.risk), bands, thresholds and recommended actions
   plan.release.compile — offline bounded release-DAG compiler; workflow schema_version 1; outputs a lint-clean ordinary graph with per-node source/confidence and policy digest; never executes or accepts work
   plan.release.diff    — compare a retained graph with workflow/promotion policy and history; stale means revise/sync the plan before baselining or continuing
   plan.sync            — register or update one variant of a named plan line from a plan file (path: .cpm-planner/plans/<name>/<variant>.json, tracked by content hash for drift; any name/variant/project given must match the path) or an inline graph (requires name; variant defaults to "main"); project defaults to the discovered root; force releases live locks of removed deliverables
@@ -3702,7 +3771,7 @@ Tools (thirty total, all in the `plan` namespace):
   plan.fork            — copy a named variant's head graph, apply ordered edits, register it as a new draft (not selected) variant; an archived line is refused (ARCHIVE_REFUSED) before any file is written
   plan.select          — make a variant its line's selected (only executable) variant, carrying progress over (Complete statuses of identically defined deliverables, with their earned-value actuals); force releases locks on the previous variant; selecting a variant that gains progress is execution-starting, so in auto mode a variant with no baseline takes one (reported as baseline_taken) and in refuse mode it is BASELINE_REQUIRED
   plan.archive         — archive (archived defaults true) or unarchive a whole line or one variant; archived variants stay readable but refuse sync/select/execute
-  plan.compare         — compare stored plans (plan_ids: 2..16 distinct ids, or plan line name in project, default the discovered root, for every live variant, at most 16) on the scorecard: Pareto front, weighted rank, recommended; weights must be finite and >= 0; the Monte Carlo budget (200000000) is shared across variants
+  plan.compare         — compare stored plans (plan_ids: 2..16 distinct ids, or plan line name in project, default the discovered root, for every live variant, at most 16) on the scorecard: Pareto front, weighted rank, recommended; weights must be finite and >= 0; the Monte Carlo budget (200000000) is shared across variants; optional risk applies to every scorecard
   plan.baseline        — freeze the plan's CPM schedule (es/ef), or with capacities the levelled schedule plan.schedule computes, and budgets (effort basis x metadata.cost_rate, default 1) as its next numbered earned-value baseline; optional start (RFC 3339, default now) and calendar {hours_per_day (0 < h <= 24, default 8), day_start ("HH:MM", default 00:00), workdays (default mon..fri), utc_offset_minutes (default 0)} (omitted: wall-clock hours on the first baseline, the previous baseline's calendar on a re-baseline; null: wall-clock hours; a map with a default entry gives each resource its own calendar and PV accrues only inside each deliverable's windows); optional capacities, resource_key and project_buffer_pct (reused by a re-baseline that omits them) and schedule ("cpm" or "levelled"; omitted: levelled when capacities resolve; levelled without capacities, capacities with cpm, or resource_key/project_buffer_pct with no effect are INVALID_VALUE); optional backfill_from (RFC 3339) sets start retroactively and marks the baseline backfilled:true (reported by plan.ev) and must not be in the future or before the plan's creation time (INVALID_VALUE); re-baselining needs a non-blank reason (<= 2048 chars, INVALID_GRAPH otherwise) and keeps actuals and snapshots; baselines, actuals and snapshots belong to one variant, so a newly selected variant takes its own baseline 1 with no reason needed; selected, unarchived variant only; audited as plan.ev.baselined
   plan.ev              — earned-value report against the latest baseline as of as_of (RFC 3339, default now; as_of is the PV status date, while EV and AC reflect progress and actuals recorded up to the moment the call runs): baseline_number, backfilled (true when plan.baseline was given backfill_from), bac, pv, ev, ac, sv, cv, spi, cpi, eac, etc, vac, tcpi, per-deliverable rows, critical_float_consumed_hours, alerts (SPI_BELOW_0_9 / CPI_BELOW_0_9 when below 0.9 on the two latest stored non-backfilled snapshots by as_of of the current baseline; the current reading is not one of them), excluded_unbaselined; AC sums every recorded hour of the plan (removed and unbaselined deliverables included, at rate 1 when the baseline has no row); a baselined deliverable removed by plan.revise reports status "removed" and keeps its earned percent at removal (100 if complete), and re-adding it restarts its earned percent (hours keep accumulating); a ratio with a zero denominator is null and explained in `undefined` (never NaN); read-only on any variant, including an archived one (which reports archived: true and, when the project has exactly one active line, its active_plan name); NOT_BASELINED before plan.baseline
   plan.snapshot        — compute the plan.ev report and append it as a snapshot (as_of is the PV status date; EV and AC are as recorded when the call runs, so a snapshot whose as_of is more than an hour before taken_at is marked backfilled: true, raises no alerts and is skipped by later alerts); returns summary (undefined explains each null ratio; alerts consider only readings up to its own position: this snapshot and the latest earlier one by as_of of the current baseline, so a backfill never takes alerts from newer readings), snapshot_count and export of the newest 100 snapshots by as_of (ties by taken_at), oldest first, so a backfilled as_of lands in date order; a backfill older than those 100 is stored and counted but not listed: a list of summaries (format "json", default) or a Markdown table with columns date, PV, EV, AC, SPI, CPI, EAC (format "markdown"); selected, unarchived variant only; NOT_BASELINED before plan.baseline
@@ -3710,7 +3779,7 @@ Tools (thirty total, all in the `plan` namespace):
   plan.overview        — read-only, deterministic one-call snapshot at as_of (default now) joining plan.status, plan.get and plan.ev with each deliverable's evidence status: counts, EV headline, critical path with remaining hours, milestones, ready work (action acquire/accept/operator, file_conflicts), blocked work (class and root blockers), leases, attention and stale evidence; detail brief|full, limit 1..1000, filter {owner, milestone}, evidence_target (an identity, INVALID_EVIDENCE when malformed), format json (default) or markdown ({format, markdown})
   plan.explain         — read-only, deterministic: for deliverable_id, why it is not moving (state, blocker class, root blockers, driving chain) and what completing it unlocks (unlocks, milestones fed with slack, critical_path_impact); always next_work in classes ready_critical, ready_slack, blocked_dependency, blocked_manual, blocked_external, blocked_gate, file_conflicting; as_of, limit 1..1000 (default 10), format json or markdown
   plan.refresh_evidence — append-only evidence lifecycle of a Complete deliverable (no lease, no reopen, no definition change): action refresh records re-verified evidence (a record, checked like a closing record), action invalidate withdraws the newest so gates naming it as metadata.candidate refuse to close until a refresh; the same refresh or invalidation again is a no-op (changed: false); expected_latest is a compare-and-set on the newest identity digest ("none" for none, else EVIDENCE_CONFLICT); returns changed, evidence_recorded, previous_identity, latest_identity, status, stale_consumers and next_action
-  plan.optimize        — offline, deterministic optimization (graph, plan_id or path; optional capacities/resource_key/project_buffer_pct and max_proposals, default 32): proposes plan.fork edit lists (merge, false_dependency, parallel_cohort, gate_consolidation, gate_bypass, relationship_type, fan_in_union, pool_route; never a cyclic one), each checked by lint, schedule and simulate, preserving acceptance criteria, gates, milestones, approvals, contracts and owned files, never lengthening the makespan or adding effort, ranked by score, with rejected candidates and their reasons; no model or network call; INVALID_GRAPH when the graph does not simulate
+  plan.optimize        — offline, deterministic optimization (graph, plan_id or path; optional capacities/resource_key/project_buffer_pct and max_proposals, default 32): proposes plan.fork edit lists (merge, false_dependency, parallel_cohort, gate_consolidation, gate_bypass, relationship_type, fan_in_union, pool_route; never a cyclic one), each checked by lint, schedule and simulate, preserving acceptance criteria, gates, milestones, approvals, contracts and owned files, never lengthening the makespan or adding effort, ranked by score, with rejected candidates and their reasons; optional risk adds the baseline's risk summary and actions; no model or network call; INVALID_GRAPH when the graph does not simulate
   plan.crash           — offline, deterministic least-cost crashing (graph, plan_id, plan or path; target_hours or target_finish with start; optional capacities/resource_key/project_buffer_pct, calendars, start, near_critical_hours): deliverables with metadata.modes [{pool, duration_hours?, estimate?, cost}] start in their cheapest mode, then the critical or near-critical one with the least cost slope moves to a faster mode while the re-levelled makespan shrinks, until the target is met; returns met, makespan, cost, cost_unit, assignment, the time-cost curve, rejected steps and plan.fork edits; manual, gate, contract, milestone and child-plan deliverables never change
   plan.submit with a `name` (optional `project`/`variant`, variant defaults to "main") registers a named variant instead of an unnamed plan
   plan.lint, plan.simulate, plan.optimize and plan.review take exactly one of an inline graph, a stored plan_id, or a plan-file path; plan.schedule takes graph or plan_id; plan.schedule and plan.simulate reject what plan.submit rejects, and plan.lint reports it as findings

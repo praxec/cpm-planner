@@ -76,6 +76,7 @@ fn simulate_with_capacities_reports_resource_makespan() {
             project_buffer_pct: 0.0,
         }),
         monte_carlo: None,
+        risk: None,
     };
     let sim = simulate(&parallel_same_resource(), &req).expect("simulate");
     assert_eq!(sim.scorecard.resource_makespan, Some(4.0));
@@ -95,6 +96,7 @@ fn simulate_with_monte_carlo_fills_scorecard_summary() {
             iterations: 50,
             seed: 7,
         }),
+        risk: None,
     };
     let sim = simulate(&chain(), &req).expect("simulate");
     assert!(sim.scorecard.monte_carlo.is_some());
@@ -131,6 +133,7 @@ fn simulate_is_deterministic() {
             iterations: 100,
             seed: 3,
         }),
+        risk: None,
     };
     let first = simulate(&chain(), &req).expect("first");
     let second = simulate(&chain(), &req).expect("second");
