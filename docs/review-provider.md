@@ -142,7 +142,7 @@ from and which endpoint answers. Keep it small:
 3. Forward `state` and `questions` unchanged to a judgment endpoint, within the timeout.
 4. Write one reply. Exit 0 for `ok` and `refused`; exit non-zero for anything that went wrong.
 
-This reference adapter reads an OpenRouter key from a file and calls the same System One endpoint a
+This reference adapter reads a scoped TypeSafe key from a file and calls the same System One endpoint a
 direct review uses. It needs `sh`, `curl` and `jq` on the forwarded `PATH`.
 
 ```sh
@@ -150,8 +150,8 @@ direct review uses. It needs `sh`, `curl` and `jq` on the forwarded `PATH`.
 # plan.review adapter, protocol v1: forwards one judgment to a System One endpoint.
 set -eu
 KEY_FILE=/etc/cpm-review/key          # chmod 600, owned by the user that runs the adapter
-ENDPOINT=https://openrouter.ai/api/v1/systemone
-MODEL=typesafe/jev-1.13
+ENDPOINT=https://api.typesafe.ai/v1/systemone
+MODEL=jev-1.16.0
 
 refuse() { printf '{"schema_version":1,"status":"refused","reason":"%s"}\n' "$1"; exit 0; }
 
