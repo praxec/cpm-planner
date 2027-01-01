@@ -877,10 +877,10 @@ fn provider_from(settings: &[(&str, &str)]) -> (PlanServer, MemoryAuditSink) {
 }
 
 #[tokio::test]
-async fn review_without_key_reports_the_direct_provider() {
+async fn review_without_key_reports_the_typesafe_provider() {
     let (server, _) = provider_from(&[]);
     let resp = review(&server, json!({ "graph": graph() })).await;
-    assert_eq!(resp["provider"], json!("direct"));
+    assert_eq!(resp["provider"], json!("typesafe"));
 }
 
 #[tokio::test]
@@ -943,5 +943,5 @@ async fn review_error_audit_event_records_the_provider() {
         .await
         .expect_err("unknown plan");
     let event = review_events(&sink).pop().expect("review audited");
-    assert_eq!(event["provider"], json!("direct"));
+    assert_eq!(event["provider"], json!("typesafe"));
 }

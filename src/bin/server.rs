@@ -171,7 +171,7 @@ async fn serve() -> anyhow::Result<()> {
     // The server reads the project root from the planner.
     PlanServer::new(Arc::new(planner))
         .with_durable_state_report(state_report)
-        .with_review_provider(review_provider, LlmConfig::from_env)
+        .with_review_provider(review_provider, LlmConfig::typesafe_from_env)
         .serve_stdio()
         .await?;
     Ok(())

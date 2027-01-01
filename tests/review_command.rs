@@ -68,7 +68,7 @@ fn the_readiness_report_never_holds_a_value() {
 
 #[test]
 fn the_readiness_report_names_a_present_key() {
-    let report = readiness(lookup(&[("OPENROUTER_API_KEY", "sk-secret-value")]));
+    let report = readiness(lookup(&[("TYPESAFE_JEV_API_KEY", "sk-secret-value")]));
     assert_eq!(report["ready"], true);
 }
 

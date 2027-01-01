@@ -798,10 +798,10 @@ fn http_loopback_endpoint_is_accepted() {
 }
 
 #[test]
-fn https_remote_endpoint_is_accepted() {
+fn https_foreign_endpoint_is_refused() {
     assert!(matches!(
         typesafe_endpoint_result("https://example.com/v1/systemone"),
-        Ok(Some(_))
+        Err(ConfigError::InvalidTypesafeEndpoint { .. })
     ));
 }
 
@@ -1135,31 +1135,30 @@ fn typesafe_config_defaults_to_the_typesafe_systemone_route() {
 }
 
 #[test]
-fn typesafe_config_defaults_to_jev_latest() {
+fn typesafe_config_defaults_to_the_jev_pin() {
     let cfg = typesafe_config(&[("TYPESAFE_API_KEY", TS_SENTINEL)]).unwrap();
-    assert_eq!(cfg.jev_model(), "jev-latest");
+    assert_eq!(cfg.jev_model(), "jev-1.16.0");
 }
 
 #[test]
-fn typesafe_config_honours_the_jev_model_override() {
-    let cfg = typesafe_config(&[
+fn typesafe_config_refuses_a_stale_jev_model_override() {
+    let result = LlmConfig::typesafe_from_lookup(lookup(&[
         ("TYPESAFE_API_KEY", TS_SENTINEL),
         ("CPM_JEV_MODEL", "jev-1.13"),
-    ])
-    .unwrap();
-    assert_eq!(cfg.jev_model(), "jev-1.13");
+    ]));
+    assert!(matches!(result, Err(ConfigError::InvalidModel { .. })));
 }
 
 #[test]
 fn typesafe_endpoint_override_is_a_base_url() {
     let cfg = typesafe_config(&[
         ("TYPESAFE_API_KEY", TS_SENTINEL),
-        ("CPM_TYPESAFE_ENDPOINT", "https://eu.typesafe.example/api"),
+        ("CPM_TYPESAFE_ENDPOINT", "https://api.us.typesafe.ai"),
     ])
     .unwrap();
     assert_eq!(
         cfg.jev_endpoint(),
-        "https://eu.typesafe.example/api/v1/systemone"
+        "https://api.us.typesafe.ai/v1/systemone"
     );
 }
 
@@ -1169,13 +1168,13 @@ fn typesafe_endpoint_override_ending_in_the_route_is_kept() {
         ("TYPESAFE_API_KEY", TS_SENTINEL),
         (
             "CPM_TYPESAFE_ENDPOINT",
-            "https://eu.typesafe.example/v1/systemone",
+            "https://api.us.typesafe.ai/v1/systemone",
         ),
     ])
     .unwrap();
     assert_eq!(
         cfg.jev_endpoint(),
-        "https://eu.typesafe.example/v1/systemone"
+        "https://api.us.typesafe.ai/v1/systemone"
     );
 }
 
@@ -1295,7 +1294,7 @@ async fn typesafe_request_sends_the_typesafe_bearer_key_to_the_systemone_route()
             format!("Bearer {TS_SENTINEL}").as_str(),
         ))
         .and(body_partial_json(json!({
-            "model": "jev-latest",
+            "model": "jev-1.16.0",
             "state": state(),
             "questions": { "dep_real": { "type": "noul" } }
         })))
