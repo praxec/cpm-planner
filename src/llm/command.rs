@@ -2,7 +2,7 @@
 //!
 //! `CPM_REVIEW_PROVIDER` selects who answers `plan.review`:
 //!
-//! - unset or `direct`: this process calls OpenRouter with its own key;
+//! - unset, `direct` or `typesafe`: this process calls TypeSafe with its dedicated key;
 //! - `command`: the executable at `CPM_REVIEW_COMMAND` answers, so the
 //!   credentials can live only inside that operator-supplied process;
 //! - `disabled`: review reports `review_unavailable`.
@@ -44,7 +44,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::{
     Answer, ConfigError, DEFAULT_TIMEOUT_SECS, Decisions, JudgmentError, JudgmentErrorKind,
     JudgmentModel, LLM_TIMEOUT_ENV, OPENROUTER_API_KEY_ENV, OPENROUTER_KEY_FILE_ENV, Question,
-    TIMEOUT_SECS_RANGE, Usage,
+    TIMEOUT_SECS_RANGE, TYPESAFE_API_KEY_ENV, TYPESAFE_JEV_API_KEY_ENV, TYPESAFE_KEY_FILE_ENV,
+    Usage,
 };
 
 /// Environment variable selecting the review provider.
@@ -103,7 +104,7 @@ impl ReviewProvider {
     /// Read the provider through `lookup`, so tests need no process state.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         match lookup(REVIEW_PROVIDER_ENV).as_deref().map(str::trim) {
-            None | Some("") | Some("direct") => Ok(Self::Direct),
+            None | Some("") | Some("direct") | Some("typesafe") => Ok(Self::Direct),
             Some("disabled") => Ok(Self::Disabled),
             Some("command") => CommandConfig::from_lookup(lookup).map(Self::Command),
             Some(_) => Err(ConfigError::UnknownReviewProvider),
@@ -388,15 +389,17 @@ pub fn readiness(lookup: impl Fn(&str) -> Option<String>) -> serde_json::Value {
             "checks": [check(REVIEW_PROVIDER_ENV, true)],
         }),
         Ok(ReviewProvider::Direct) => {
-            let ready = present(OPENROUTER_API_KEY_ENV) || present(OPENROUTER_KEY_FILE_ENV);
+            let keys = [
+                TYPESAFE_JEV_API_KEY_ENV,
+                TYPESAFE_API_KEY_ENV,
+                TYPESAFE_KEY_FILE_ENV,
+            ];
+            let ready = keys.iter().any(|name| present(name));
             serde_json::json!({
-                "provider": "direct",
+                "provider": "typesafe",
                 "ready": ready,
-                "reason": if ready { None } else { Some("no OpenRouter key configured") },
-                "checks": [
-                    check(OPENROUTER_API_KEY_ENV, present(OPENROUTER_API_KEY_ENV)),
-                    check(OPENROUTER_KEY_FILE_ENV, present(OPENROUTER_KEY_FILE_ENV)),
-                ],
+                "reason": if ready { None } else { Some(crate::llm::TYPESAFE_NO_KEY_REASON) },
+                "checks": keys.iter().map(|name| check(name, present(name))).collect::<Vec<_>>(),
             })
         }
         Ok(ReviewProvider::Command(config)) => {

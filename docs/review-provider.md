@@ -1,6 +1,6 @@
 # Delegating plan.review to another process
 
-By default `plan.review` calls OpenRouter from the server process, which then needs the key. Set
+By default `plan.review` calls direct TypeSafe Jev 1.16.0 with its scoped key. Set
 `CPM_REVIEW_PROVIDER=command` to have an adapter you control answer instead, so the credentials stay
 inside that adapter. Use this when the process running cpm-planner should stay least-privileged and
 some other process you trust can make the judgment call. An unavailable adapter reports
@@ -38,10 +38,7 @@ With no TypeSafe key, `plan.review` is `review_unavailable` with a reason naming
 settings. The provider never reads `OPENROUTER_API_KEY` or `CPM_OPENROUTER_KEY_FILE` and never falls
 back to OpenRouter; `CPM_JEV_ENDPOINT` does not apply to it. Reviews report `provider: "typesafe"`.
 
-The OpenRouter key goes only to OpenRouter. With the default `direct` provider, a
-`CPM_JEV_ENDPOINT` whose host is not `openrouter.ai` or one of its subdomains (a loopback host
-included) is refused at startup, and `plan.review` reports `review_unavailable` naming
-`CPM_REVIEW_PROVIDER=typesafe` as the route to TypeSafe's API.
+The direct route accepts TypeSafe’s global and US origins. Select the US-only origin in `CPM_TYPESAFE_ENDPOINT` where required.
 
 What has been verified and what has not:
 

@@ -66,7 +66,7 @@ pub const DEFAULT_TYPESAFE_BASE_URL: &str = "https://api.typesafe.ai/";
 /// `rig-typesafeai`'s `JevConfig` sends it).
 pub const TYPESAFE_JEV_ROUTE: &str = "v1/systemone";
 /// Default Jev model on TypeSafe's API (`rig-typesafeai`'s own default).
-pub const DEFAULT_TYPESAFE_JEV_MODEL: &str = "jev-latest";
+pub const DEFAULT_TYPESAFE_JEV_MODEL: &str = "jev-1.16.0";
 /// The `provider` a review answered by OpenRouter reports.
 pub const PROVIDER_DIRECT: &str = "direct";
 /// The `provider` a review answered by TypeSafe's API reports.
@@ -355,11 +355,14 @@ impl LlmConfig {
         let Some(key) = key else {
             return Ok(None);
         };
-        let mut config = Self::typesafe(key)
+        let config = Self::typesafe(key)
             .with_jev_endpoint(endpoint)
             .with_timeout(timeout);
-        if let Some(model) = non_blank(JEV_MODEL_ENV) {
-            config.jev_model = parse_model(model.trim(), &config.api_key)?;
+        if non_blank(JEV_MODEL_ENV).is_some_and(|model| model.trim() != DEFAULT_TYPESAFE_JEV_MODEL)
+        {
+            return Err(ConfigError::InvalidModel {
+                reason: "must be jev-1.16.0",
+            });
         }
         Ok(Some(config))
     }
@@ -544,6 +547,17 @@ fn openrouter_endpoint(raw: &str) -> Result<String, ConfigError> {
 fn typesafe_endpoint(raw: &str) -> Result<String, ConfigError> {
     let invalid = |reason: String| ConfigError::InvalidTypesafeEndpoint { reason };
     let mut url = parse_endpoint(raw).map_err(invalid)?;
+    if !matches!(
+        (url.scheme(), url.host_str()),
+        ("https", Some("api.typesafe.ai" | "api.us.typesafe.ai"))
+            | ("http", Some("localhost" | "127.0.0.1" | "[::1]"))
+    ) || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid(
+            "use an approved TypeSafe origin or a loopback fixture".to_owned(),
+        ));
+    }
     if url
         .path()
         .trim_end_matches('/')

@@ -2134,8 +2134,8 @@ impl PlanServer {
     }
 
     /// Configure `plan.review` from the selected provider. A configured
-    /// provider never falls back to another: `direct` alone reads the
-    /// OpenRouter settings, through `direct_config`, and an unusable or
+    /// provider never falls back to another: the direct route reads the
+    /// scoped TypeSafe settings through `direct_config`, and an unusable or
     /// disabled provider leaves review unavailable with a stable reason.
     pub fn with_review_provider(
         mut self,
@@ -2143,7 +2143,7 @@ impl PlanServer {
         direct_config: impl FnOnce() -> Result<Option<LlmConfig>, ConfigError>,
     ) -> Self {
         match provider {
-            Ok(ReviewProvider::Direct) => return self.with_llm_config(direct_config()),
+            Ok(ReviewProvider::Direct) => return self.with_typesafe_config(direct_config()),
             Ok(ReviewProvider::Command(config)) => {
                 tracing::info!("plan.review delegated to the configured command adapter");
                 self.judge = ReviewJudge::Model(Arc::new(CommandJudge::new(config)));
